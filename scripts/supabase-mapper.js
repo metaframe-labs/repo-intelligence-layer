@@ -197,10 +197,18 @@ function parseTypeFile(serviceDir) {
 // ─── Ana build ────────────────────────────────────────────────────────────────
 
 function buildMap() {
-  const allFiles = [
-    ...getFiles(SRC_DIR),
-    ...getFiles(CMS_DIR),
+  const scanDirs = [
+    path.join(REPO_ROOT, 'app'),
+    path.join(REPO_ROOT, 'components'),
+    path.join(REPO_ROOT, 'context'),
+    path.join(REPO_ROOT, 'services'),
+    path.join(REPO_ROOT, 'utils'),
+    path.join(REPO_ROOT, 'store'),
+    path.join(REPO_ROOT, 'hooks'),
+    path.join(REPO_ROOT, 'src'),
+    path.join(REPO_ROOT, 'cms', 'src'),
   ];
+  const allFiles = scanDirs.flatMap(d => getFiles(d));
 
   const { tables, rpcs } = parseSupabaseCalls(allFiles);
   const migrations = parseMigrations();

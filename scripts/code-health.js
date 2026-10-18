@@ -23,6 +23,14 @@ const ts = require('typescript');
 
 const REPO_ROOT = process.cwd();
 const SRC_DIRS = [
+  path.join(REPO_ROOT, 'app'),
+  path.join(REPO_ROOT, 'components'),
+  path.join(REPO_ROOT, 'context'),
+  path.join(REPO_ROOT, 'services'),
+  path.join(REPO_ROOT, 'utils'),
+  path.join(REPO_ROOT, 'store'),
+  path.join(REPO_ROOT, 'hooks'),
+  path.join(REPO_ROOT, 'types'),
   path.join(REPO_ROOT, 'src'),
   path.join(REPO_ROOT, 'cms', 'src'),
 ];
