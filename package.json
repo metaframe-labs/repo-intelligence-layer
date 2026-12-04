@@ -1,6 +1,6 @@
 {
   "name": "@metaframelabs/repo-intelligence",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Zero-config MCP + CLI semantic knowledge & closed-loop verification layer for React Native / Expo / TypeScript codebases. Lets coding agents query architecture, routes, i18n, and Supabase schema without reading raw source files.",
   "keywords": [
     "mcp",
@@ -14,7 +14,15 @@
     "static-analysis",
     "code-intelligence",
     "ast",
-    "i18n"
+    "llm",
+    "ollama",
+    "anthropic",
+    "openai",
+    "gemini",
+    "openrouter",
+    "i18n",
+    "lmstudio",
+    "headless"
   ],
   "license": "MIT",
   "author": "MetaFrame Labs",
@@ -26,24 +34,21 @@
   "bugs": {
     "url": "https://github.com/metaframelabs/repo-intelligence/issues"
   },
-  "main": "index.js",
   "bin": {
-    "repo-intelligence": "bin/cli.js",
-    "repo-intelligence-mcp": "bin/mcp.js"
+    "repo-intel": "bin/cli.js",
+    "repo-intel-mcp": "bin/mcp.js"
   },
   "files": [
     "bin",
     "lib",
     "scripts",
     "mcp-server.js",
-    "index.js",
-    "analysis.tsx",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
     "mcp": "node bin/mcp.js",
-    "watch": "bun run analysis.tsx",
+    "watch": "node bin/cli.js watch",
     "prepublishOnly": "node -e \"require('./lib/tools.js')\""
   },
   "engines": {
@@ -55,5 +60,8 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "typescript": "^5.9.0"
+  },
+  "exports": {
+    "./package.json": "./package.json"
   }
 }

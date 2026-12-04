@@ -73,10 +73,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  console.error(`[repo-intelligence MCP] v${version} — target repo: ${TARGET_REPO}`);
+  console.error(`[repo-intel-mcp] v${version} — target repo: ${TARGET_REPO}`);
 }
 
 main().catch((err) => {
-  console.error('[repo-intelligence MCP] startup error:', err);
+  console.error('[repo-intel-mcp] startup error:', err);
   process.exit(1);
 });
