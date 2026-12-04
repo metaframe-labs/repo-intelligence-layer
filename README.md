@@ -121,7 +121,7 @@ Every tool is reachable two ways: `repo-intel <alias> <command> [arg]` (CLI) or 
 
 ### 1. `kg` (`kg_query`, script: `dependencies.js`) — Knowledge Graph & AST Query Engine
 - `query <term>` — Search file paths, purposes, and entity names by substring.
-- `file <path>` — Print an objective **Identity Card** (framework, role, risk, exports, size, stability).
+- `file <path>` — Print an objective **Identity Card** (framework, role, risk, exports, size, stability) with every declared name. `query` results show at most 10 names per file, matching names first.
 - `dependents <path>` — Who imports this file? (Direct upstream dependents).
 - `deps <path>` — What does this file import? (Downstream dependencies).
 - `callers <fnName>` — AST-derived caller sites with exact file references.

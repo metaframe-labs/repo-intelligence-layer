@@ -116,16 +116,37 @@ function printFreshnessBanner(graph) {
   console.log('');
 }
 
-function printNode(filePath, node) {
+// Search results list many files, so each shows only a few names.
+const QUERY_NAME_LIMIT = 10;
+
+// Names containing the search term come first, so the reason for a match stays visible.
+function previewNames(names, needle) {
+  const matches = (name) => name.toLowerCase().includes(needle);
+  const ordered = [...names.filter(matches), ...names.filter((name) => !matches(name))];
+  const hidden = ordered.length - QUERY_NAME_LIMIT;
+  return ordered.slice(0, QUERY_NAME_LIMIT).join(', ') + (hidden > 0 ? `, +${hidden} more` : '');
+}
+
+function wrapNames(names, width = 100) {
+  const lines = [''];
+  for (const name of names) {
+    const last = lines[lines.length - 1];
+    if (last && last.length + name.length + 2 > width) lines.push(name);
+    else lines[lines.length - 1] = last ? `${last}, ${name}` : name;
+  }
+  return lines.join(',\n');
+}
+
+function printNode(filePath, node, needle) {
   const importedByCount = (node.importedBy || []).length;
   const route = node.objective && node.objective.route ? ` ${node.objective.route}` : '';
   console.log(`${filePath}${route} · ${importedByCount} dependent(s)`);
   const purpose = node.semantic && node.semantic.purpose ? node.semantic.purpose : '(no description)';
   console.log(`${purpose} · ${node.objective.framework}`);
   const entityNames = (node.entities || []).map(e => e.name).filter(Boolean);
-  if (entityNames.length) console.log(entityNames.join(', '));
+  if (entityNames.length) console.log(previewNames(entityNames, needle));
   const renders = (node.graph && node.graph.renders) || [];
-  if (renders.length) console.log(`render: ${renders.join(', ')}`);
+  if (renders.length) console.log(`render: ${previewNames(renders, needle)}`);
   console.log('');
 }
 
@@ -145,7 +166,8 @@ function cmdQuery(term) {
   }
   matches
     .sort((a, b) => (b[1].importedBy || []).length - (a[1].importedBy || []).length)
-    .forEach(([filePath, node]) => printNode(filePath, node));
+    .forEach(([filePath, node]) => printNode(filePath, node, needle));
+  console.log('Full details for one file: repo-intel kg file <path>');
 }
 
 function cmdFile(filePath) {
@@ -366,9 +388,6 @@ function printIdentityCard(filePath, node, graph) {
   const importance = { HIGH: 'Critical', MEDIUM: 'High', LOW: 'Low' }[risk];
   const stableSince = computeStability(filePath);
   const entityNames = (node.entities || []).map(e => e.name).filter(Boolean);
-  const entityPreview = entityNames.length > 8
-    ? `${entityNames.slice(0, 8).join(', ')}, +${entityNames.length - 8} more`
-    : entityNames.join(', ') || '—';
 
   const rows = [
     ['Path', filePath],
@@ -383,7 +402,7 @@ function printIdentityCard(filePath, node, graph) {
     ['Functions', String(node.objective.functions ?? 0)],
     ['Hooks', String(node.objective.hooks ?? 0)],
     ['Components', String(node.objective.components ?? 0)],
-    ['Entities', entityPreview],
+    ['Entities', entityNames.length ? `${entityNames.length} (listed below)` : '—'],
     ['', ''],
     ['Dependents', String((node.importedBy || []).length)],
     ['Risk', risk],
@@ -400,6 +419,7 @@ function printIdentityCard(filePath, node, graph) {
     if (!label) { console.log(''); return; }
     console.log(`${label.padEnd(labelWidth)}  ${value}`);
   });
+  if (entityNames.length) console.log(`\nEntities\n${wrapNames(entityNames)}`);
 }
 
 function cmdWhere(componentName) {

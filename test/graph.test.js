@@ -116,3 +116,19 @@ test('JavaScript files are part of the graph, without bundles or tool configurat
   assert.deepEqual(importers(project, 'src/both.ts'), ['src/app.tsx', 'src/run.js'], 'TypeScript wins over a JavaScript twin');
   assert.equal(project.json('ai-reports/src/Logo.js.json').objective.language, 'JavaScript');
 });
+
+test('search results stay short while the file view lists every name', async (t) => {
+  const names = Array.from({ length: 25 }, (_, i) => 'helper' + i);
+  const project = createProject(t, {
+    'src/many.ts': names.concat('needleHere').map((name) => 'export function ' + name + '() {}').join('\n'),
+  });
+  await index(project);
+
+  const query = (await project.cli(['kg', 'query', 'needle'])).output;
+  assert.match(query, /^needleHere, helper0, .*helper8, \+16 more\r?$/m);
+  assert.doesNotMatch(query, /helper9\b/);
+
+  const file = (await project.cli(['kg', 'file', 'src/many.ts'])).output;
+  assert.match(file, /Entities\s+26 \(listed below\)/);
+  for (const name of names) assert.match(file, new RegExp('\\b' + name + '\\b'));
+});
