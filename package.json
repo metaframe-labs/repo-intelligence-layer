@@ -49,7 +49,8 @@
   "scripts": {
     "mcp": "node bin/mcp.js",
     "watch": "node bin/cli.js watch",
-    "prepublishOnly": "node -e \"require('./lib/tools.js')\""
+    "prepublishOnly": "node -e \"require('./lib/tools.js')\"",
+    "postversion": "git push origin main --follow-tags"
   },
   "engines": {
     "node": ">=18"
