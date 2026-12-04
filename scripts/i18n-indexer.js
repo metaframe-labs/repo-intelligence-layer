@@ -5,7 +5,6 @@ const detect = require('../lib/detect');
 const REPO_ROOT = process.cwd();
 const OUTPUT_INDEX_PATH = path.join(REPO_ROOT, 'ai-reports', 'i18n_index.json');
 
-const EXCLUDED_DIRS = detect.EXCLUDED_DIRS;
 
 // Normalize text for matching: lowercase + strip accents/diacritics.
 function normalizeText(text) {
@@ -173,42 +172,17 @@ function buildI18nIndex() {
   return { indexData, elapsed };
 }
 
-function isIndexStale() {
-  if (!fs.existsSync(OUTPUT_INDEX_PATH)) return true;
-  const indexMtime = fs.statSync(OUTPUT_INDEX_PATH).mtimeMs;
-
-  function checkStaleDir(dir) {
-    if (!fs.existsSync(dir)) return false;
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      if (EXCLUDED_DIRS.has(entry.name)) continue;
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (checkStaleDir(full)) return true;
-      } else if (/\.(tsx|ts|jsx|js|json)$/.test(entry.name)) {
-        if (fs.statSync(full).mtimeMs > indexMtime) return true;
-      }
-    }
-    return false;
-  }
-
-  return checkStaleDir(REPO_ROOT);
-}
-
 // CLI Query Interface
 function queryI18n(searchTerm) {
-  let indexData;
-  if (isIndexStale()) {
-    const res = buildI18nIndex();
-    if (!res) return;
-    indexData = res.indexData;
-  } else {
-    indexData = JSON.parse(fs.readFileSync(OUTPUT_INDEX_PATH, 'utf8'));
-  }
+  // Always rebuilt: comparing modification times misses deleted and renamed files,
+  // and a full scan is cheap. ai-reports/i18n_index.json is output only.
+  const built = buildI18nIndex();
+  if (!built) return;
+  const { indexData } = built;
 
   if (!searchTerm || !searchTerm.trim()) {
     console.log(`[INFO] ${indexData.totalKeys} i18n keys indexed in total. Sources: ${(indexData.scopes || []).join(', ')}`);
-    console.log('Usage: node i18n-indexer.js query <text_or_key_to_search>');
+    console.log('Usage: repo-intel i18n query <text_or_key_to_search>');
     return;
   }
 

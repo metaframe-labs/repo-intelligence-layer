@@ -189,7 +189,7 @@ Scans `.from('table')` / `.rpc('function')` call sites across all auto-detected 
 ### 8. `i18n` (`i18n_indexer`) — Bidirectional Translation Bridge
 Auto-detects `translations/*.json`, `src/i18n/locales/*.json`, `locales/<lang>/translation.json`, and `*/translations/*.tsx` (`export default {...}`) across the repo and any sub-apps.
 - `query <text_or_key>` — Reverse search by translated text OR key name; shows every consuming file/line.
-- `build` — Rebuild the index (`ai-reports/i18n_index.json`).
+- `build` — Rebuild the index (`ai-reports/i18n_index.json`). Every query rebuilds it first, so results reflect deleted and renamed files.
 
 ---
 
