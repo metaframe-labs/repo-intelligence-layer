@@ -28,11 +28,11 @@
   "author": "MetaFrame Labs",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/metaframelabs/repo-intelligence.git"
+    "url": "git+https://github.com/metaframe-labs/repo-intelligence-layer.git"
   },
-  "homepage": "https://github.com/metaframelabs/repo-intelligence#readme",
+  "homepage": "https://github.com/metaframe-labs/repo-intelligence-layer#readme",
   "bugs": {
-    "url": "https://github.com/metaframelabs/repo-intelligence/issues"
+    "url": "https://github.com/metaframe-labs/repo-intelligence-layer/issues"
   },
   "bin": {
     "repo-intel": "bin/cli.js",
