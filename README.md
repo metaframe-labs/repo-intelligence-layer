@@ -175,6 +175,7 @@ If an `app/` directory exists (in the repo root or any sub-app), it's read as Ex
 ### 5. `supabase` (`supabase_mapper`) — Schema, Table & RPC Mapper
 Scans `.from('table')` / `.rpc('function')` call sites across all auto-detected source dirs, linking them with `supabase/migrations/*.sql`:
 - `map`, `table <name>`, `who <name>`, `rpc`, `migrations`, `types [service]`, `rebuild`.
+- Every query rescans the project, so the answer reflects the current code. `ai-reports/supabase_map.json` is a copy of the last result.
 - Returns an empty map if the project doesn't use Supabase — that's expected, not an error.
 
 ### 6. `theme` (`theme_audit`) — Design Token & Single-Theme Enforcer

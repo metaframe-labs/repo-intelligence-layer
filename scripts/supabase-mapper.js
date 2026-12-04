@@ -255,14 +255,9 @@ function buildMap() {
   return result;
 }
 
+// Always rebuilt: any source file or migration can change the map, and a full scan
+// is cheap. ai-reports/supabase_map.json is output only.
 function loadOrBuild() {
-  if (fs.existsSync(CACHE_PATH)) {
-    try {
-      return JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8'));
-    } catch (e) {
-      console.error(`[WARN] Ignoring an unreadable ${CACHE_PATH}: ${e.message}`);
-    }
-  }
   return buildMap();
 }
 
@@ -406,8 +401,6 @@ if (require.main === module) {
   const args    = process.argv.slice(2);
   const command = args[0] || 'map';
 
-  const data = (command === 'rebuild') ? buildMap() : loadOrBuild();
-
   if (command === 'help' || command === '--help' || command === '-h') {
     console.log(`
 supabase-mapper.js — Supabase Schema, Table & RPC Map
@@ -426,7 +419,11 @@ Commands:
   help, -h         Show this help text
 `);
     process.exit(0);
-  } else if (command === 'table') {
+  }
+
+  const data = loadOrBuild();
+
+  if (command === 'table') {
     const name = args.slice(1).join(' ');
     if (!name) { console.error('Usage: repo-intel supabase table <table_name>'); process.exit(1); }
     printTable(data, name);
