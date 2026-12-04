@@ -1,6 +1,6 @@
 {
   "name": "@metaframelabs/repo-intelligence",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "description": "Zero-config MCP + CLI semantic knowledge & closed-loop verification layer for React Native / Expo / TypeScript codebases. Lets coding agents query architecture, routes, i18n, and Supabase schema without reading raw source files.",
   "keywords": [
     "mcp",
