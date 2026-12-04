@@ -6,7 +6,8 @@
  * [...catchAll] params, _layout.tsx hierarchy, and special files like
  * +not-found. It also scans the whole repo for router.push/replace/
  * navigate() calls and <Link href=...> usage to figure out where each route
- * is opened from (callers).
+ * is opened from (callers). Route values held in objects or variables are
+ * listed separately as possible references.
  *
  * Commands:
  *   repo-intel route               → full route map
@@ -20,7 +21,7 @@
 const fs = require('fs');
 const path = require('path');
 const detect = require('../lib/detect');
-const { findNavigationCalls, resolveTarget, createScopeResolver } = require('../lib/navigation');
+const { findNavigation, resolveTarget, createScopeResolver } = require('../lib/navigation');
 
 const REPO_ROOT = process.cwd();
 const ROUTE_CACHE = path.join(REPO_ROOT, 'ai-reports', 'route_map.json');
@@ -85,15 +86,18 @@ function fileToRouteInfo(appDir, absFile, scope) {
 }
 
 // ─── Find navigation calls across the whole repo ───────────────────────────
-function parseNavigationCalls(allFiles) {
-  const callers = []; // { targetRaw, callerFile, line, kind }
+function parseNavigation(allFiles) {
+  const calls = []; // { targetRaw, callerFile, line, kind }
+  const references = []; // { targetRaw, callerFile, line }
   for (const absPath of allFiles) {
     let content;
     try { content = fs.readFileSync(absPath, 'utf8'); } catch { continue; }
     const callerFile = relPath(absPath);
-    callers.push(...findNavigationCalls(callerFile, content).map((call) => ({ ...call, callerFile })));
+    const found = findNavigation(callerFile, content);
+    calls.push(...found.calls.map((call) => ({ ...call, callerFile })));
+    references.push(...found.references.map((reference) => ({ ...reference, callerFile })));
   }
-  return callers;
+  return { calls, references };
 }
 
 // ─── Extract a screen's expected params (from its file name + usage scan) ──
@@ -191,7 +195,7 @@ function parseReactNavigationParams(screen) {
 function buildReactNavigationRouteMap(entryFile) {
   const screens = parseReactNavigationScreens(entryFile, 'root');
   const allRepoFiles = walkFiles(REPO_ROOT);
-  const navCalls = parseNavigationCalls(allRepoFiles);
+  const navCalls = parseNavigation(allRepoFiles).calls;
 
   for (const screen of screens) {
     screen.callers = navCalls.filter(c => c.targetRaw === screen.routePath && c.kind.startsWith('navigation.navigate'));
@@ -245,16 +249,25 @@ function buildRouteMap() {
 
   const scopes = roots.map(r => r.scope);
   const scopesFor = createScopeResolver(REPO_ROOT, scopes);
-  for (const screen of realScreens) screen.callers = [];
+  for (const screen of realScreens) Object.assign(screen, { callers: [], references: [] });
 
   // Calls that don't match any known route (dynamic/unresolvable targets)
   const unmatchedCalls = [];
-  for (const call of parseNavigationCalls(walkFiles(REPO_ROOT))) {
-    const visible = scopesFor(call.callerFile);
-    if (!visible.length) continue; // belongs to an app with a different router
-    const targets = resolveTarget(realScreens.filter(s => visible.includes(s.scope)), call.targetRaw);
+  const navigation = parseNavigation(walkFiles(REPO_ROOT));
+  const targetsFor = (found) => {
+    const visible = scopesFor(found.callerFile);
+    if (!visible.length) return null; // belongs to an app with a different router
+    return resolveTarget(realScreens.filter(s => visible.includes(s.scope)), found.targetRaw);
+  };
+  for (const call of navigation.calls) {
+    const targets = targetsFor(call);
+    if (!targets) continue;
     if (!targets.length) unmatchedCalls.push(call);
     for (const screen of targets) screen.callers.push(call);
+  }
+  // Values that match no screen are ordinary strings, not broken links.
+  for (const reference of navigation.references) {
+    for (const screen of targetsFor(reference) || []) screen.references.push(reference);
   }
   for (const screen of realScreens) screen.params = parseScreenParams(screen);
 
@@ -301,7 +314,12 @@ function printMap(data) {
       const dyn = s.isDynamic ? `  \x1b[36m[${s.dynamicParams.map(p => (p.catchAll ? '...' : '') + p.name).join(', ')}]\x1b[0m` : '';
       const callerCount = s.callers ? s.callers.length : 0;
       console.log(`  \x1b[1m${s.routePath.padEnd(34)}\x1b[0m  ${s.file}${dyn}`);
-      if (callerCount > 0) console.log(`    \x1b[90m↳ called from ${callerCount} place(s)\x1b[0m`);
+      const referenceCount = s.references ? s.references.length : 0;
+      const notes = [
+        callerCount > 0 && `called from ${callerCount} place(s)`,
+        referenceCount > 0 && `${referenceCount} possible reference(s)`,
+      ].filter(Boolean);
+      if (notes.length) console.log(`    \x1b[90m↳ ${notes.join(', ')}\x1b[0m`);
     }
     console.log('');
   }
@@ -309,6 +327,13 @@ function printMap(data) {
     console.log(`\x1b[90m(${data.unmatchedCalls.length} navigate call(s) could not be matched to a known route — they may be fully dynamic targets)\x1b[0m\n`);
   }
   console.log(`  Total: ${data.screens.length} routes, ${data.layouts.length} layouts, ${(data.helpers || []).length} co-located helper module(s) (not counted as routes)\n`);
+}
+
+function printReferences(references) {
+  console.log(`\n  Possible references (route value outside a navigation call): ${references.length}`);
+  for (const r of references) {
+    console.log(`    \x1b[32m${r.callerFile}:${r.line}\x1b[0m  \x1b[90m"${r.targetRaw}"\x1b[0m`);
+  }
 }
 
 function printScreen(data, name) {
@@ -333,6 +358,7 @@ function printScreen(data, name) {
   } else {
     console.log(`\n  Opened from: \x1b[90mno router.push/replace/navigate() or <Link> call detected\x1b[0m`);
   }
+  if (screen.references?.length) printReferences(screen.references);
   console.log('');
 }
 
@@ -340,16 +366,21 @@ function printCallers(data, name) {
   const found = findScreen(data, name);
   // Several apps may have a screen at the same path; report each separately.
   const screens = found ? data.screens.filter(s => s.routePath === found.routePath) : [];
-  const called = screens.filter(s => s.callers.length);
-  if (!called.length) {
+  const used = screens.filter(s => s.callers.length || s.references?.length);
+  if (!used.some(s => s.callers.length)) {
     console.log(`\x1b[33mNo navigate call found for "${found ? found.routePath : name}".\x1b[0m`);
   }
-  for (const screen of called) {
+  for (const screen of used) {
     const scope = screens.length > 1 ? ` in ${screen.scope} (${screen.file})` : '';
-    console.log(`\n\x1b[1mCalls that navigate to "${screen.routePath}"${scope} (${screen.callers.length}):\x1b[0m\n`);
-    for (const c of screen.callers) {
-      console.log(`  \x1b[32m${c.callerFile}:${c.line}\x1b[0m  \x1b[90m${c.kind}("${c.targetRaw}")\x1b[0m`);
+    if (screen.callers.length) {
+      console.log(`\n\x1b[1mCalls that navigate to "${screen.routePath}"${scope} (${screen.callers.length}):\x1b[0m\n`);
+      for (const c of screen.callers) {
+        console.log(`  \x1b[32m${c.callerFile}:${c.line}\x1b[0m  \x1b[90m${c.kind}("${c.targetRaw}")\x1b[0m`);
+      }
+    } else if (scope) {
+      console.log(`\n\x1b[1m"${screen.routePath}"${scope}\x1b[0m`);
     }
+    if (screen.references?.length) printReferences(screen.references);
   }
   console.log('');
 }

@@ -66,3 +66,29 @@ test('a new caller outside app/ shows up on the next query', async (t) => {
   project.write('components/Late.tsx', "router.push('/about');");
   assert.deepEqual(callers(await routes(project), 'app/about.tsx'), ['components/Late.tsx:1']);
 });
+
+test('route values outside navigation calls are listed as possible references', async (t) => {
+  const project = createProject(t, {
+    'app/(modal)/archive.tsx': screen,
+    'app/tasks.tsx': screen,
+    'components/Menu.tsx': [
+      "const items = [{ route: '/(modal)/archive' }, { path: '/tasks' }];",
+      "const here = pathname === '/(modal)/archive';",
+      "fetch('/tasks'); const api = { url: '/tasks' };",
+      "router.push('/tasks');",
+      "export const a = <Row route={on ? '/tasks' : null} />;",
+      "const gone = { route: '/missing' };",
+    ].join('\n'),
+  });
+  const map = await routes(project);
+  const refs = (file) => map.screens.find((s) => s.file === file).references.map((r) => r.line);
+
+  assert.deepEqual(refs('app/(modal)/archive.tsx'), [1, 2]);
+  assert.deepEqual(refs('app/tasks.tsx'), [1, 5]);
+  assert.deepEqual(callers(map, 'app/tasks.tsx'), ['components/Menu.tsx:4']);
+  assert.equal(map.unmatchedCalls.length, 0);
+
+  const report = await project.cli(['route', 'callers', 'archive']);
+  assert.match(report.output, /No navigate call found/);
+  assert.match(report.output, /Possible references.*: 2/);
+});
