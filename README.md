@@ -59,6 +59,17 @@ repo-intel mcp         # start the MCP server over stdio
 
 ---
 
+## Automatic Graph Refresh
+
+Before answering `kg_query` or `blast_radius`, the MCP server brings the structure of the knowledge graph up to date. No model is called and nothing is sent over the network.
+
+- If no graph exists yet, it is created when the directory contains a `package.json` or `tsconfig.json`. It is written to `ai-reports/`.
+- Changed files keep their previous summary until `repo-intel watch` regenerates it.
+- Set `REPO_INTELLIGENCE_AUTO_REFRESH=0` to turn this off.
+- The CLI does not refresh automatically; run `repo-intel watch --once --no-llm`.
+
+---
+
 ## Agent Instructions
 
 Make agents consult the repository intelligence tools first. Run once in the project root:
@@ -196,7 +207,7 @@ repo-intel watch --provider lmstudio --model <model-id>
 ```
 
 - With `--no-llm`, dependencies, dependents, impact, routes, and entities are all available. Only the file summaries are empty, so `kg query` cannot match on them.
-- A later run without `--no-llm` adds the missing summaries. A file that changes and is re-indexed with `--no-llm` loses its old summary until then.
+- A later run without `--no-llm` adds the missing summaries. A file that changes and is re-indexed without a model keeps its previous summary until a later run regenerates it.
 - Failed summaries are retried: on the next `--once` run, or with increasing delays (30 seconds up to 10 minutes) in watch mode. If the provider fails three times in a row, the rest of the changes are indexed without summaries. A model that returns unusable output three times for a file is not asked again until the file or the model changes.
 - Dependencies are read from the TypeScript AST: `import`, `export ... from`, `import()`, `require()`, and `import()` types. Specifiers built from variables are not resolved.
 - After upgrading the package, run the indexer once: graphs built by an older analyzer are refreshed, and existing summaries are kept.

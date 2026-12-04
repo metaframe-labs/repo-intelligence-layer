@@ -17,8 +17,22 @@ const { version } = require('./package.json');
 const { TOOLS: TOOL_DEFS } = require('./lib/tools');
 const { runScript, resolveTargetRepo } = require('./lib/run-script');
 const { AGENT_GUIDANCE } = require('./lib/guidance');
+const { refreshGraph } = require('./lib/watcher');
 
 const TARGET_REPO = resolveTargetRepo();
+// Tools that answer from the knowledge graph.
+const GRAPH_TOOLS = new Set(['kg_query', 'blast_radius']);
+const AUTO_REFRESH = process.env.REPO_INTELLIGENCE_AUTO_REFRESH !== '0';
+
+let refreshing = null;
+
+// Concurrent calls share one refresh. A failure must not fail the query itself.
+function ensureFreshGraph() {
+  refreshing ??= refreshGraph(TARGET_REPO)
+    .catch((err) => console.error(`[repo-intel-mcp] graph refresh failed: ${err.message}`))
+    .finally(() => { refreshing = null; });
+  return refreshing;
+}
 
 function toMcpTool({ name, scriptFile, description, commands }) {
   return {
@@ -64,6 +78,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     return { content: [{ type: 'text', text: 'Missing parameter: command' }], isError: true };
   }
   try {
+    if (AUTO_REFRESH && GRAPH_TOOLS.has(tool.name)) await ensureFreshGraph();
     const { text, exitCode } = tool.run(args);
     return { content: [{ type: 'text', text }], isError: exitCode !== 0 && exitCode !== null };
   } catch (err) {
