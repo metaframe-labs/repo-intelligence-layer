@@ -1,5 +1,9 @@
 # @metaframelabs/repo-intelligence
 
+> **Archived: this project is no longer maintained.**
+> In small A/B tests on two React Native projects, coding agents using these tools saved no meaningful number of tokens compared with ordinary file search: five lookup questions came out about even (164/164 correct answers against 162/164), and one code change cost slightly more tokens and more time for the same result.
+> The graph also does not list interfaces, types, or constants. The samples were small, so treat the figures as indicative.
+
 **Not just another dependency graph.** A zero-config semantic knowledge & closed-loop verification layer over React Native / Expo / TypeScript codebases, exposed as both an **MCP server** and a **headless CLI** — so coding agents (Claude Code, Cursor, Gemini CLI, and similar) get repeatable answers about imports, impact, routes, translations, and Supabase usage, derived from the code structure instead of ad hoc text searches.
 
 Instead of consuming raw files, agents query compact semantic metadata and run deterministic guardrails — dramatically reducing context usage while preserving architectural integrity.
