@@ -200,6 +200,8 @@ repo-intel watch --provider lmstudio --model <model-id>
 - Failed summaries are retried: on the next `--once` run, or with increasing delays (30 seconds up to 10 minutes) in watch mode. If the provider fails three times in a row, the rest of the changes are indexed without summaries. A model that returns unusable output three times for a file is not asked again until the file or the model changes.
 - Dependencies are read from the TypeScript AST: `import`, `export ... from`, `import()`, `require()`, and `import()` types. Specifiers built from variables are not resolved.
 - After upgrading the package, run the indexer once: graphs built by an older analyzer are refreshed, and existing summaries are kept.
+- Deleted and moved files are removed from the graph. When files are added or removed, the structure of the others is re-read (without model calls) so that imports resolve correctly.
+- Files shorter than 50 characters, such as one-line barrels, are indexed without a summary.
 - Incremental: only new or changed files are re-analyzed (content-hash based).
 - Progress is logged to stderr. No server is started and no port is opened.
 - Everything else in this package works without it — the indexer only feeds the graph-dependent commands.
