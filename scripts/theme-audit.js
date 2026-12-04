@@ -26,7 +26,8 @@ const SRC_DIRS = detect.discoverSourceDirs(REPO_ROOT);
 // ─── Violation Rules ──────────────────────────────────────────────────────────
 
 // 1) Hardcoded Tailwind color classes (relevant for CMS/Web code)
-//    Rule: use var(--theme-accent)-based custom classes instead.
+//    Rule: use var(--theme-accent)-based custom classes instead. Applied only to
+//    packages that define or use "--theme-*" variables.
 const TAILWIND_COLOR_PATTERN = /\b(text|bg|border|ring|fill|stroke|shadow|from|to|via|outline|decoration|caret|divide|placeholder|accent)-(purple|violet|fuchsia|pink|rose|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|slate|gray|zinc|neutral|stone)\s*-\s*(50|100|200|300|400|500|600|700|800|900|950)\b/g;
 
 // 2) Hardcoded hex color strings (both platforms)
@@ -73,6 +74,38 @@ function isThemeDefinitionFile(absPath) {
   return THEME_DEFINITION_FILES.some(f => rel === f || rel.endsWith(f));
 }
 
+// ─── Theme Variable Detection ────────────────────────────────────────────────
+
+const STYLE_SOURCE_RE = /\.(css|scss|sass|less|html|tsx?|[mc]?jsx?)$/;
+const THEME_VARIABLE_RE = /--theme-[a-zA-Z]/;
+const themeVariableCache = new Map(); // package directory -> boolean
+
+const hasPackageJson = (dir) => fs.existsSync(path.join(dir, 'package.json'));
+
+// The nearest folder with a package.json, no higher than the project root.
+function packageDirOf(absPath) {
+  let dir = path.dirname(absPath);
+  while (dir.startsWith(REPO_ROOT + path.sep) && !hasPackageJson(dir)) dir = path.dirname(dir);
+  return dir.startsWith(REPO_ROOT) ? dir : REPO_ROOT;
+}
+
+function mentionsThemeVariable(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true }).some((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      // Nested packages are judged on their own.
+      return !detect.EXCLUDED_DIRS.has(entry.name) && !hasPackageJson(full) && mentionsThemeVariable(full);
+    }
+    return STYLE_SOURCE_RE.test(entry.name) && THEME_VARIABLE_RE.test(fs.readFileSync(full, 'utf8'));
+  });
+}
+
+function usesThemeVariables(absPath) {
+  const dir = packageDirOf(absPath);
+  if (!themeVariableCache.has(dir)) themeVariableCache.set(dir, mentionsThemeVariable(dir));
+  return themeVariableCache.get(dir);
+}
+
 function auditFile(absPath) {
   const rel = relPath(absPath);
   const content = fs.readFileSync(absPath, 'utf8');
@@ -89,7 +122,8 @@ function auditFile(absPath) {
     if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return;
 
     // ── Rule 1: Hardcoded Tailwind color classes ──
-    const twMatches = [...line.matchAll(TAILWIND_COLOR_PATTERN)];
+    let twMatches = [...line.matchAll(TAILWIND_COLOR_PATTERN)];
+    if (twMatches.length && !usesThemeVariables(absPath)) twMatches = [];
     for (const m of twMatches) {
       violations.push({
         file: rel,

@@ -140,10 +140,10 @@ repo-intel blast check <file_path>
 ```
 1. **TypeScript Compilation:** Zero errors enforced by the project's own `tsc --noEmit`. Skipped when the project root has no `tsconfig.json`; fails with the reason when TypeScript is not installed.
 2. **Blast Radius Analysis:** Impacted direct & indirect dependents from `knowledge_graph.json`.
-3. **Design Token Audit:** Rejects hardcoded Tailwind color classes and rogue hex/rgb values.
+3. **Design Token Audit:** Rejects hardcoded Tailwind color classes in packages that use `--theme-*` variables, and warns about rogue hex/rgb values.
 4. **Zero-Emoji Enforcement:** Flags any user-visible emoji strings in UI/JSX.
 5. **i18n Integrity:** Flags untranslated hardcoded UI copy and validates translation bindings.
-6. **AST Code Health:** Flags silent empty catch blocks, lingering debuggers, and reckless `any` casts.
+6. **AST Code Health:** Rejects silent empty catch blocks and lingering debuggers; warns about `any` casts. An empty catch with a comment explaining it is a warning.
 
 #### Choosing checks
 
@@ -161,7 +161,7 @@ Additional commands: `changed` (staged/unstaged git diff), `tsc`, `impact <path>
 
 ### 3. `health` (`code_health`) — Zero-Dependency AST Code Health & Anti-Pattern Linter
 Scans via the TypeScript Compiler API, no external lint dependency:
-- Empty catch blocks, lingering `console.*`, abandoned `debugger`, explicit `any` escapes, Rules-of-Hooks violations.
+- Empty catch blocks (an error when silent, a warning when a comment explains it), lingering `console.*`, abandoned `debugger`, explicit `any` escapes, Rules-of-Hooks violations.
 - Commands: `file <path>`, `worst`, `summary`, `scan`.
 
 ### 4. `route` (`route_navigator`) — Route Topology (Expo Router or React Navigation, auto-detected)
@@ -179,7 +179,7 @@ Scans `.from('table')` / `.rpc('function')` call sites across all auto-detected 
 - Returns an empty map if the project doesn't use Supabase — that's expected, not an error.
 
 ### 6. `theme` (`theme_audit`) — Design Token & Single-Theme Enforcer
-- Flags hardcoded Tailwind color utilities and static hex/rgba values outside theme-definition files.
+- Flags static hex/rgba values outside theme-definition files, and hardcoded Tailwind color utilities in packages (nearest `package.json`) that use `--theme-*` variables. Without those variables there is nothing to replace the utilities with, so they are not reported.
 - Commands: `scan`, `file <path>`, `summary`, `worst`.
 
 ### 7. `emoji` (`emoji_linter`) — Strict Zero-Emoji Enforcer

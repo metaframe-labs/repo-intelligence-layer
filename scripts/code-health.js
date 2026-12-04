@@ -22,6 +22,7 @@ const fs = require('fs');
 const path = require('path');
 const ts = require('typescript');
 const detect = require('../lib/detect');
+const { scriptKind } = require('../lib/source-files');
 
 const REPO_ROOT = process.cwd();
 const SRC_DIRS = detect.discoverSourceDirs(REPO_ROOT);
@@ -64,7 +65,7 @@ function auditCodeHealth(filePath) {
     content,
     ts.ScriptTarget.Latest,
     true,
-    filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+    scriptKind(filePath)
   );
 
   const issues = [];
@@ -125,15 +126,17 @@ function auditCodeHealth(filePath) {
     // 3. Empty Catch Blocks (Silent Fail)
     if (ts.isCatchClause(node)) {
       const block = node.block;
-      // Only flag blocks that are empty or contain just a comment
-      const statements = block.statements;
-      if (statements.length === 0) {
+      // A comment inside an empty block states that ignoring the error is intended.
+      if (block.statements.length === 0) {
+        const explained = block.getText(sourceFile).slice(1, -1).trim().length > 0;
         issues.push({
           file: rel,
           line: getLine(node.getStart()),
           rule: 'NO_EMPTY_CATCH',
-          severity: 'ERROR',
-          message: 'Empty catch block! The error is being swallowed (silent failure) — it should at least be logged or handled.',
+          severity: explained ? 'WARNING' : 'ERROR',
+          message: explained
+            ? 'Catch block ignores the error on purpose; confirm that failing silently is safe here.'
+            : 'Empty catch block! The error is being swallowed (silent failure) — it should at least be logged or handled.',
           snippet: node.getText(sourceFile).slice(0, 60),
         });
       }
