@@ -138,7 +138,7 @@ Requires `ai-reports/knowledge_graph.json`, produced by `repo-intel watch` (see 
 ```bash
 repo-intel blast check <file_path>
 ```
-1. **TypeScript Compilation:** Zero errors enforced via `tsc --noEmit`.
+1. **TypeScript Compilation:** Zero errors enforced by the project's own `tsc --noEmit`. Skipped when the project root has no `tsconfig.json`; fails with the reason when TypeScript is not installed.
 2. **Blast Radius Analysis:** Impacted direct & indirect dependents from `knowledge_graph.json`.
 3. **Design Token Audit:** Rejects hardcoded Tailwind color classes and rogue hex/rgb values.
 4. **Zero-Emoji Enforcement:** Flags any user-visible emoji strings in UI/JSX.

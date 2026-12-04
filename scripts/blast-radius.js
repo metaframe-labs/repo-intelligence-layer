@@ -4,7 +4,7 @@
  * After a file has been changed, runs all of the following checks in order
  * to answer "is this change safe?":
  *
- *   1. TypeScript Compile    → npx tsc --noEmit (0 errors required)
+ *   1. TypeScript Compile    → the project's tsc --noEmit (0 errors required)
  *   2. Blast Radius          → list dependents affected, from knowledge_graph
  *   3. Theme Audit           → does the changed file have a theme violation?
  *   4. Emoji Audit           → did an emoji slip into the changed file?
@@ -22,12 +22,13 @@
 
 const fs            = require('fs');
 const path          = require('path');
-const { execSync }  = require('child_process');
+const { execSync, execFileSync } = require('child_process');
 const { disabledChecks } = require('../lib/checks');
 
 const REPO_ROOT      = process.cwd();
 const GRAPH_PATH     = path.join(REPO_ROOT, 'ai-reports', 'knowledge_graph.json');
 const SCRIPTS_DIR    = __dirname;
+const TSC_TIMEOUT_MS = 180000;
 const GIT_OPTIONS    = { cwd: REPO_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
 
 // Load the sibling modules
@@ -63,23 +64,46 @@ function runChecks(targetAbs, targetRel) {
 
 // ─── 1. TypeScript Check ─────────────────────────────────────────────────────
 
+// The compiler the project itself installed; hoisted installs live in a parent folder.
+function findCompiler(dir) {
+  const candidate = path.join(dir, 'node_modules', 'typescript', 'bin', 'tsc');
+  if (fs.existsSync(candidate)) return candidate;
+  const parent = path.dirname(dir);
+  return parent === dir ? null : findCompiler(parent);
+}
+
 function runTsc() {
   console.log('\n\x1b[1m[1/6] TypeScript Compile Check\x1b[0m');
   console.log('─'.repeat(60));
+
+  if (!fs.existsSync(path.join(REPO_ROOT, 'tsconfig.json'))) {
+    console.log('\x1b[90m  [SKIP] No tsconfig.json — nothing to compile\x1b[0m');
+    return { passed: true, skipped: true, reason: 'no tsconfig.json', errors: [] };
+  }
+  const compiler = findCompiler(REPO_ROOT);
+  if (!compiler) return tscFailure('TypeScript is not installed in this project. Install its dependencies, then run again.');
+
   try {
-    const out = execSync('npx tsc --noEmit 2>&1', { cwd: REPO_ROOT, encoding: 'utf8', timeout: 60000 });
+    execFileSync(process.execPath, [compiler, '--noEmit', '--pretty', 'false'], {
+      cwd: REPO_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: TSC_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024,
+    });
     console.log('\x1b[32m  [OK] 0 errors — TypeScript is clean\x1b[0m');
     return { passed: true, errors: [] };
   } catch (e) {
-    const output = (e.stdout || '') + (e.stderr || '') + (e.message || '');
-    const lines  = output.split('\n').filter(l => l.trim() && !l.includes('npm warn'));
-    // Count the errors
+    if (e.code === 'ETIMEDOUT') return tscFailure(`The compiler did not finish within ${TSC_TIMEOUT_MS / 1000} seconds.`);
+    const lines = ((e.stdout || '') + (e.stderr || '')).split('\n').map(l => l.trim()).filter(Boolean);
     const errorLines = lines.filter(l => /error TS\d+/.test(l));
-    console.log(`\x1b[31m  [FAIL] ${errorLines.length} TypeScript errors detected:\x1b[0m`);
-    errorLines.slice(0, 10).forEach(l => console.log(`    \x1b[31m${l.trim()}\x1b[0m`));
-    if (errorLines.length > 10) console.log(`    \x1b[90m... and ${errorLines.length - 10} more errors\x1b[0m`);
-    return { passed: false, errors: errorLines };
+    // No diagnostics means the compiler itself broke, which is not a type error.
+    if (!errorLines.length) return tscFailure('The compiler could not run:', lines.length ? lines : [e.message]);
+    return tscFailure(`${errorLines.length} TypeScript errors detected:`, errorLines, errorLines);
   }
+}
+
+function tscFailure(message, details = [], errors = [message]) {
+  console.log(`\x1b[31m  [FAIL] ${message}\x1b[0m`);
+  details.slice(0, 10).forEach(l => console.log(`    \x1b[31m${l}\x1b[0m`));
+  if (details.length > 10) console.log(`    \x1b[90m... and ${details.length - 10} more lines\x1b[0m`);
+  return { passed: false, errors };
 }
 
 // ─── 2. Blast Radius ──────────────────────────────────────────────────────────
@@ -297,7 +321,7 @@ function printSummary(results, targetRel) {
 
   for (const c of checks) {
     const icon = c.result.skipped ? '\x1b[90m[SKIP]\x1b[0m' : c.result.passed ? '\x1b[32m[OK]  \x1b[0m' : '\x1b[31m[FAIL]\x1b[0m';
-    console.log(`  ${icon}  ${c.name}${c.result.skipped ? '  \x1b[90m(off for this project)\x1b[0m' : ''}`);
+    console.log(`  ${icon}  ${c.name}${c.result.skipped ? `  \x1b[90m(${c.result.reason || 'off for this project'})\x1b[0m` : ''}`);
   }
 
   const ran = checks.filter(c => !c.result.skipped).length;
@@ -310,7 +334,7 @@ function printSummary(results, targetRel) {
   if (passed) {
     console.log(ran
       ? `\x1b[32m  RESULT: Change is safe — all ${ran} enabled checks passed.\x1b[0m`
-      : '\x1b[33m  RESULT: Nothing was verified — every check is off.\x1b[0m');
+      : '\x1b[33m  RESULT: Nothing was verified — every check was skipped.\x1b[0m');
   } else {
     const failed = checks.filter(c => !c.result.passed).map(c => c.name);
     console.log(`\x1b[31m  RESULT: ${failed.length} check(s) FAILED — fix before committing!\x1b[0m`);
@@ -363,7 +387,7 @@ function runFullAudit() {
   } catch {}
 
   console.log('\n' + '═'.repeat(60));
-  console.log(`  TypeScript: ${tsc.passed ? '\x1b[32m[OK] Clean\x1b[0m' : `\x1b[31m[FAIL] ${tsc.errors.length} errors\x1b[0m`}`);
+  console.log(`  TypeScript: ${tsc.skipped ? `\x1b[90m[SKIP] ${tsc.reason}\x1b[0m` : tsc.passed ? '\x1b[32m[OK] Clean\x1b[0m' : `\x1b[31m[FAIL] ${tsc.errors.length} error(s)\x1b[0m`}`);
   console.log('═'.repeat(60) + '\n');
 }
 
