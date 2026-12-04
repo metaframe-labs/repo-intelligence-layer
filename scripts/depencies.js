@@ -17,6 +17,7 @@ const path = require('path');
 const { resolveEmbedConfig, embedText } = require('../lib/llm');
 const { execFileSync } = require('child_process');
 const detect = require('../lib/detect');
+const { findModuleReferences } = require('../lib/imports');
 
 const REPO_ROOT = process.cwd();
 const GRAPH_PATH = path.join(REPO_ROOT, 'ai-reports', 'knowledge_graph.json');
@@ -48,19 +49,20 @@ function findIdentifierLines(filePath, identifier) {
   return hits;
 }
 
-// Import/require lines inside `filePath` that reference `targetPath` (matched by basename, since
-// source files use relative specifiers like '../services/db/database' while the graph stores
-// resolved paths like 'src/services/db/database.ts'). Best-effort — can false-match same-named files.
+// Lines inside `filePath` that load `targetPath`. Matched by the last path segment, since
+// source files use relative or aliased specifiers while the graph stores resolved paths.
+// Best-effort — can false-match same-named files.
 function findImportLines(filePath, targetPath) {
   const lines = readSourceLines(filePath);
   if (!lines) return [];
-  const basename = path.basename(targetPath).replace(/\.(tsx|ts|jsx|js)$/, '');
-  const re = new RegExp(`(from|require)\\s*\\(?\\s*['"][^'"]*${basename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]`);
-  const hits = [];
-  lines.forEach((line, idx) => {
-    if (re.test(line)) hits.push(idx + 1);
-  });
-  return hits;
+  const stem = (p) => path.posix.basename(p).replace(/\.(tsx|ts|jsx|js)$/, '');
+  const names = [stem(targetPath)];
+  // A directory import ("./components") resolves to its index file.
+  if (names[0] === 'index') names.push(path.posix.basename(path.posix.dirname(targetPath)));
+  const hits = findModuleReferences(filePath, lines.join('\n'))
+    .filter(({ spec }) => names.includes(stem(spec)))
+    .map(({ line }) => line);
+  return [...new Set(hits)];
 }
 
 // Deps/dependents line matching is a basename-in-quotes heuristic — >1 hit can mean a real

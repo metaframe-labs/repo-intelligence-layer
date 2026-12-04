@@ -71,60 +71,44 @@ function getBlastRadius(targetRel) {
   try { graph = JSON.parse(fs.readFileSync(GRAPH_PATH, 'utf8')); }
   catch { console.log('  \x1b[33m⚠ knowledge_graph.json could not be read\x1b[0m'); return { passed: true, direct: [], indirect: [], total: 0 }; }
 
-  const files = graph.files || {};
+  const nodes = graph.nodes || {};
+  const target = targetRel.replace(/\\/g, '/').replace(/^\.\//, '');
 
-  // Normalized path of the target file
-  const normalizeKey = (p) => p.replace(/\\/g, '/').replace(/^\.\//, '');
-  const targetNorm   = normalizeKey(targetRel);
-
-  // Direct dependents (importedBy)
-  const direct = [];
-  for (const [filePath, info] of Object.entries(files)) {
-    const imports = info.imports || [];
-    const resolvedImports = imports.map(i => normalizeKey(i));
-    if (resolvedImports.some(i => i.includes(targetNorm.replace('.tsx', '').replace('.ts', '')))) {
-      direct.push({ file: filePath, risk: info.risk || 'LOW', importance: info.importance || 'Low' });
-    }
+  if (!nodes[target]) {
+    console.log(`  \x1b[33m⚠ ${target} is not in the knowledge graph, so its impact is unknown. Refresh it: repo-intel watch --once --no-llm\x1b[0m`);
+    return { passed: true, direct: [], indirect: [], total: 0 };
   }
 
-  // Indirect dependents (also scan the dependents of the direct ones — 1 level)
-  const indirectSet = new Set();
-  for (const d of direct) {
-    const norm = normalizeKey(d.file);
-    for (const [filePath, info] of Object.entries(files)) {
-      if (filePath === d.file) continue;
-      const imports = (info.imports || []).map(i => normalizeKey(i));
-      if (imports.some(i => i.includes(norm.replace('.tsx', '').replace('.ts', '')))) {
-        if (!direct.find(dd => dd.file === filePath)) {
-          indirectSet.add(filePath);
-        }
-      }
+  // Walk importedBy outwards: first level is direct, everything further is indirect.
+  const dependentsOf = (file) => nodes[file]?.importedBy || [];
+  const describe = (file) => ({ file, dependents: dependentsOf(file).length });
+  const direct = [...new Set(dependentsOf(target))].filter((file) => file !== target);
+  const seen = new Set([target, ...direct]);
+  const queue = [...direct];
+  const indirect = [];
+  while (queue.length) {
+    for (const file of dependentsOf(queue.shift())) {
+      if (seen.has(file)) continue;
+      seen.add(file);
+      queue.push(file);
+      indirect.push(file);
     }
   }
-  const indirect = [...indirectSet].map(f => ({ file: f, risk: files[f]?.risk || 'LOW' }));
 
   const total = direct.length + indirect.length;
 
   if (total === 0) {
-    console.log('  \x1b[32m✔ No direct dependents — low risk.\x1b[0m');
+    console.log('  \x1b[32m✔ No dependents — low risk.\x1b[0m');
   } else {
-    // Risk summary
-    const criticals = direct.filter(d => d.risk === 'CRITICAL' || d.risk === 'HIGH');
-    const riskColor = criticals.length > 0 ? '\x1b[31m' : direct.length > 5 ? '\x1b[33m' : '\x1b[32m';
-    console.log(`  ${riskColor}${direct.length} direct dependents\x1b[0m  (${indirect.length} indirect)`);
-    if (criticals.length > 0) {
-      console.log(`  \x1b[31m⚠ ${criticals.length} HIGH/CRITICAL-risk files affected:\x1b[0m`);
-      criticals.forEach(d => console.log(`    \x1b[31m${d.file}\x1b[0m  [${d.risk}]`));
-    }
-    console.log(`\n  All direct dependents:`);
-    direct.slice(0, 8).forEach(d => {
-      const rc = d.risk === 'CRITICAL' ? '\x1b[31m' : d.risk === 'HIGH' ? '\x1b[33m' : '\x1b[32m';
-      console.log(`    ${rc}${d.file}\x1b[0m  [${d.risk}]`);
-    });
+    const color = total > 5 ? '\x1b[33m' : '\x1b[32m';
+    console.log(`  ${color}${direct.length} direct dependents\x1b[0m  (${indirect.length} indirect)`);
+    console.log('\n  Direct dependents:');
+    direct.map(describe).sort((a, b) => b.dependents - a.dependents).slice(0, 8)
+      .forEach((d) => console.log(`    ${d.file}  [${d.dependents} dependents]`));
     if (direct.length > 8) console.log(`    \x1b[90m... and ${direct.length - 8} more\x1b[0m`);
   }
 
-  return { passed: true, direct, indirect, total };
+  return { passed: true, direct: direct.map(describe), indirect: indirect.map(describe), total };
 }
 
 // ─── 3. Theme Audit ───────────────────────────────────────────────────────────
