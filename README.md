@@ -197,6 +197,7 @@ repo-intel watch --provider lmstudio --model <model-id>
 
 - With `--no-llm`, dependencies, dependents, impact, routes, and entities are all available. Only the file summaries are empty, so `kg query` cannot match on them.
 - A later run without `--no-llm` adds the missing summaries. A file that changes and is re-indexed with `--no-llm` loses its old summary until then.
+- Failed summaries are retried: on the next `--once` run, or with increasing delays (30 seconds up to 10 minutes) in watch mode. If the provider fails three times in a row, the rest of the changes are indexed without summaries. A model that returns unusable output three times for a file is not asked again until the file or the model changes.
 - Incremental: only new or changed files are re-analyzed (content-hash based).
 - Progress is logged to stderr. No server is started and no port is opened.
 - Everything else in this package works without it — the indexer only feeds the graph-dependent commands.
