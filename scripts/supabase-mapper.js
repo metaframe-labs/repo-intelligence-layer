@@ -10,13 +10,13 @@
  *   - Column and RLS policy info from SQL migrations
  *
  * Commands:
- *   node scripts/supabase-mapper.js              → full table map
- *   node scripts/supabase-mapper.js map          → full table map
- *   node scripts/supabase-mapper.js table <name> → single-table detail
- *   node scripts/supabase-mapper.js rpc          → every RPC call
- *   node scripts/supabase-mapper.js who <table>  → who uses this table?
- *   node scripts/supabase-mapper.js migrations   → list SQL migrations
- *   node scripts/supabase-mapper.js types <svc>  → summarize a service's TypeScript types
+ *   repo-intel supabase              → full table map
+ *   repo-intel supabase map          → full table map
+ *   repo-intel supabase table <name> → single-table detail
+ *   repo-intel supabase rpc          → every RPC call
+ *   repo-intel supabase who <table>  → who uses this table?
+ *   repo-intel supabase migrations   → list SQL migrations
+ *   repo-intel supabase types <svc>  → summarize a service's TypeScript types
  */
 
 const fs   = require('fs');
@@ -404,10 +404,10 @@ if (require.main === module) {
 
   if (command === 'help' || command === '--help' || command === '-h') {
     console.log(`
-🗄 supabase-mapper.js — Supabase Schema, Table & RPC Map
+supabase-mapper.js — Supabase Schema, Table & RPC Map
 
 Usage:
-  node .agents/repo-intelligence-layer/scripts/supabase-mapper.js [command] [argument]
+  repo-intel supabase [command] [argument]
 
 Commands:
   map              Full operation & usage map for every table (default)
@@ -422,12 +422,12 @@ Commands:
     process.exit(0);
   } else if (command === 'table') {
     const name = args.slice(1).join(' ');
-    if (!name) { console.error('Usage: node scripts/supabase-mapper.js table <table_name>'); process.exit(1); }
+    if (!name) { console.error('Usage: repo-intel supabase table <table_name>'); process.exit(1); }
     printTable(data, name);
 
   } else if (command === 'who') {
     const name = args.slice(1).join(' ');
-    if (!name) { console.error('Usage: node scripts/supabase-mapper.js who <table_name>'); process.exit(1); }
+    if (!name) { console.error('Usage: repo-intel supabase who <table_name>'); process.exit(1); }
     const t = data.tables[name];
     if (!t) { console.log(`\x1b[31mTable not found: "${name}"\x1b[0m`); process.exit(1); }
     console.log(`\n\x1b[1m"${name}"\x1b[0m — files using this table:\n`);
@@ -448,7 +448,7 @@ Commands:
     printTypes(data, args[1] || null);
 
   } else if (command === 'rebuild') {
-    console.log(`\x1b[32m✔ Supabase map rebuilt — ${data.tableCount} tables, ${data.rpcCount} RPCs.\x1b[0m`);
+    console.log(`\x1b[32m[OK] Supabase map rebuilt — ${data.tableCount} tables, ${data.rpcCount} RPCs.\x1b[0m`);
 
   } else {
     // map (default)

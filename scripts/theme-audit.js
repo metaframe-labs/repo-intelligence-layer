@@ -7,11 +7,11 @@
  *   - rgba/rgb values that should be a token but are hardcoded instead
  *
  * Commands:
- *   node scripts/theme-audit.js              → full project scan (full report)
- *   node scripts/theme-audit.js scan         → full project scan (full report)
- *   node scripts/theme-audit.js file <path>  → audit a single file
- *   node scripts/theme-audit.js summary      → summary only (per-file count)
- *   node scripts/theme-audit.js worst        → the 10 files with the most violations
+ *   repo-intel theme              → full project scan (full report)
+ *   repo-intel theme scan         → full project scan (full report)
+ *   repo-intel theme file <path>  → audit a single file
+ *   repo-intel theme summary      → summary only (per-file count)
+ *   repo-intel theme worst        → the 10 files with the most violations
  */
 
 const fs = require('fs');
@@ -147,7 +147,7 @@ function auditFile(absPath) {
 
 // ─── Output Formatting ───────────────────────────────────────────────────────
 
-const SEVERITY_ICON = { ERROR: '\x1b[31m✖ ERROR\x1b[0m', WARNING: '\x1b[33m⚠ WARN \x1b[0m' };
+const SEVERITY_ICON = { ERROR: '\x1b[31mERROR\x1b[0m', WARNING: '\x1b[33mWARN \x1b[0m' };
 const RULE_LABEL = {
   TAILWIND_HARDCODED_COLOR: 'Hardcoded Tailwind Color',
   HARDCODED_HEX_COLOR: 'Hardcoded Hex Color',
@@ -156,7 +156,7 @@ const RULE_LABEL = {
 
 function printViolations(violations, fileLabel) {
   if (violations.length === 0) {
-    console.log(`\x1b[32m✔ Clean — no theme violations found.\x1b[0m`);
+    console.log(`\x1b[32m[OK] Clean — no theme violations found.\x1b[0m`);
     if (fileLabel) console.log(`   File: ${fileLabel}`);
     return;
   }
@@ -197,11 +197,11 @@ function printSummary(allViolations) {
   const sorted = Object.entries(byFile).sort((a, b) => b[1].total - a[1].total);
 
   if (sorted.length === 0) {
-    console.log('\x1b[32m✔ Project is clean — no theme violations!\x1b[0m');
+    console.log('\x1b[32m[OK] Project is clean — no theme violations!\x1b[0m');
     return;
   }
 
-  console.log(`\n\x1b[1m📋 THEME AUDIT SUMMARY\x1b[0m — violations in ${sorted.length} files\n`);
+  console.log(`\n\x1b[1mTHEME AUDIT SUMMARY\x1b[0m — violations in ${sorted.length} files\n`);
   console.log('  File'.padEnd(60) + 'ERROR  WARN   TOTAL');
   console.log('─'.repeat(80));
   for (const [file, counts] of sorted) {
@@ -224,10 +224,10 @@ if (require.main === module) {
 
   if (command === 'help' || command === '--help' || command === '-h') {
     console.log(`
-📋 theme-audit.js — Theme Token & Hardcoded Color Auditor
+theme-audit.js — Theme Token & Hardcoded Color Auditor
 
 Usage:
-  node .agents/repo-intelligence-layer/scripts/theme-audit.js [command] [argument]
+  repo-intel theme [command] [argument]
 
 Commands:
   summary          Project-wide, per-file violation summary table
@@ -240,7 +240,7 @@ Commands:
   } else if (command === 'file') {
     const targetRel = args[1];
     if (!targetRel) {
-      console.error('Usage: node scripts/theme-audit.js file <file_path>');
+      console.error('Usage: repo-intel theme file <file_path>');
       process.exit(1);
     }
     const absPath = path.resolve(REPO_ROOT, targetRel);
@@ -271,9 +271,9 @@ Commands:
       .slice(0, 10);
 
     if (worst10.length === 0) {
-      console.log('\x1b[32m✔ Project is clean — no theme violations!\x1b[0m');
+      console.log('\x1b[32m[OK] Project is clean — no theme violations!\x1b[0m');
     } else {
-      console.log('\n\x1b[1m🔥 TOP 10 FILES BY VIOLATIONS\x1b[0m\n');
+      console.log('\n\x1b[1mTOP 10 FILES BY VIOLATIONS\x1b[0m\n');
       worst10.forEach(([file, viols], i) => {
         const errors = viols.filter(v => v.severity === 'ERROR').length;
         const warns = viols.filter(v => v.severity === 'WARNING').length;
@@ -286,7 +286,7 @@ Commands:
     // scan (default)
     let allFiles = [];
     for (const dir of SRC_DIRS) allFiles = allFiles.concat(getSourceFiles(dir));
-    console.log(`\n🔍 Scanning ${allFiles.length} files...`);
+    console.log(`\nScanning ${allFiles.length} files...`);
     const allViolations = allFiles.flatMap(f => auditFile(f));
     printViolations(allViolations);
   }

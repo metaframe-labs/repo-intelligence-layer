@@ -12,12 +12,12 @@
  *   SKIP      → developer tooling files only (scripts/, .agents/, ai-reports/)
  *
  * Commands:
- *   node scripts/emoji-linter.js              → full report
- *   node scripts/emoji-linter.js scan         → full report
- *   node scripts/emoji-linter.js summary      → per-file summary table
- *   node scripts/emoji-linter.js worst        → the 10 most-violating files
- *   node scripts/emoji-linter.js file <path>  → audit a single file
- *   node scripts/emoji-linter.js ui           → CRITICAL (JSX/UI) violations only
+ *   repo-intel emoji              → full report
+ *   repo-intel emoji scan         → full report
+ *   repo-intel emoji summary      → per-file summary table
+ *   repo-intel emoji worst        → the 10 most-violating files
+ *   repo-intel emoji file <path>  → audit a single file
+ *   repo-intel emoji ui           → CRITICAL (JSX/UI) violations only
  */
 
 const fs = require('fs');
@@ -135,16 +135,16 @@ function auditFile(absPath) {
 // ─── Output ───────────────────────────────────────────────────────────────────
 
 const SEV_COLOR = {
-  CRITICAL: '\x1b[35m✖ CRITICAL\x1b[0m',
-  ERROR:    '\x1b[31m✖ ERROR   \x1b[0m',
-  WARNING:  '\x1b[33m⚠ WARNING \x1b[0m',
+  CRITICAL: '\x1b[35mCRITICAL\x1b[0m',
+  ERROR:    '\x1b[31mERROR   \x1b[0m',
+  WARNING:  '\x1b[33mWARNING \x1b[0m',
 };
 
 function printViolations(violations, onlyUI = false) {
   let filtered = onlyUI ? violations.filter(v => v.severity === 'CRITICAL') : violations;
 
   if (filtered.length === 0) {
-    console.log('\x1b[32m✔ Clean — no emoji violations found!\x1b[0m');
+    console.log('\x1b[32m[OK] Clean — no emoji violations found!\x1b[0m');
     return;
   }
 
@@ -186,11 +186,11 @@ function printSummary(allViolations) {
   const sorted = Object.entries(byFile).sort((a, b) => b[1].total - a[1].total);
 
   if (sorted.length === 0) {
-    console.log('\x1b[32m✔ Project is clean — no emoji violations!\x1b[0m');
+    console.log('\x1b[32m[OK] Project is clean — no emoji violations!\x1b[0m');
     return;
   }
 
-  console.log(`\n\x1b[1m🔍 EMOJI AUDIT SUMMARY\x1b[0m — violations in ${sorted.length} files\n`);
+  console.log(`\n\x1b[1mEMOJI AUDIT SUMMARY\x1b[0m — violations in ${sorted.length} files\n`);
   console.log('  File'.padEnd(62) + 'CRIT   ERR    WARN   TOTAL');
   console.log('─'.repeat(90));
 
@@ -235,10 +235,10 @@ if (require.main === module) {
 
   if (command === 'help' || command === '--help' || command === '-h') {
     console.log(`
-🔍 emoji-linter.js — Zero-Emoji Enforcer
+emoji-linter.js — Zero-Emoji Enforcer
 
 Usage:
-  node .agents/repo-intelligence-layer/scripts/emoji-linter.js [command] [argument]
+  repo-intel emoji [command] [argument]
 
 Commands:
   summary          Project-wide, per-file emoji violation table
@@ -251,7 +251,7 @@ Commands:
     process.exit(0);
   } else if (command === 'file') {
     const targetRel = args[1];
-    if (!targetRel) { console.error('Usage: node scripts/emoji-linter.js file <file_path>'); process.exit(1); }
+    if (!targetRel) { console.error('Usage: repo-intel emoji file <file_path>'); process.exit(1); }
     const absPath = path.resolve(REPO_ROOT, targetRel);
     if (!fs.existsSync(absPath)) { console.error(`File not found: ${absPath}`); process.exit(1); }
     const violations = auditFile(absPath);
@@ -269,7 +269,7 @@ Commands:
     }
     const worst = Object.entries(byFile).sort((a, b) => b[1].length - a[1].length).slice(0, 10);
     if (worst.length === 0) {
-      console.log('\x1b[32m✔ Project is clean — no emoji violations!\x1b[0m');
+      console.log('\x1b[32m[OK] Project is clean — no emoji violations!\x1b[0m');
     } else {
       console.log('\n\x1b[1mTOP 10 FILES BY EMOJI VIOLATIONS\x1b[0m\n');
       worst.forEach(([file, viols], i) => {

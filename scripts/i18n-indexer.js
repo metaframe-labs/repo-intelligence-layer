@@ -88,7 +88,7 @@ function buildI18nIndex() {
 
   const sources = discoverLocaleSources();
   if (sources.length === 0) {
-    console.error(`❌ No translation source found (tried src/i18n/locales, translations/*.json, */app/translations/*.tsx).`);
+    console.error(`[FAIL] No translation source found (tried src/i18n/locales, translations/*.json, */app/translations/*.tsx).`);
     return null;
   }
 
@@ -113,7 +113,7 @@ function buildI18nIndex() {
         translations[scopedKey].values[langTag] = value;
       }
     } catch (e) {
-      console.warn(`⚠️ Could not read translation source: ${path.relative(REPO_ROOT, source.filePath)} — ${e.message}`);
+      console.warn(`[WARN] Could not read translation source: ${path.relative(REPO_ROOT, source.filePath)} — ${e.message}`);
     }
   }
 
@@ -207,7 +207,7 @@ function queryI18n(searchTerm) {
   }
 
   if (!searchTerm || !searchTerm.trim()) {
-    console.log(`ℹ️ ${indexData.totalKeys} i18n keys indexed in total. Sources: ${(indexData.scopes || []).join(', ')}`);
+    console.log(`[INFO] ${indexData.totalKeys} i18n keys indexed in total. Sources: ${(indexData.scopes || []).join(', ')}`);
     console.log('Usage: node i18n-indexer.js query <text_or_key_to_search>');
     return;
   }
@@ -239,27 +239,27 @@ function queryI18n(searchTerm) {
   }
 
   if (results.length === 0) {
-    console.log(`❌ No matching i18n key or translation found for "${searchTerm}".`);
+    console.log(`[FAIL] No matching i18n key or translation found for "${searchTerm}".`);
     return;
   }
 
-  console.log(`\n🔍 ${results.length} match(es) found for "${searchTerm}":\n`);
+  console.log(`\n${results.length} match(es) found for "${searchTerm}":\n`);
   results.slice(0, 10).forEach(({ scopedKey, data, matchField }) => {
     console.log(`────────────────────────────────────────────────────────`);
-    console.log(`🔑 Key: \x1b[36m${scopedKey}\x1b[0m  (Match: ${matchField})`);
+    console.log(`Key: \x1b[36m${scopedKey}\x1b[0m  (Match: ${matchField})`);
 
-    const trVal = data.values[`${data.scope}:tr`] ? `🇹🇷 TR: "${data.values[`${data.scope}:tr`]}"` : '';
-    const enVal = data.values[`${data.scope}:en`] ? `🇬🇧 EN: "${data.values[`${data.scope}:en`]}"` : '';
+    const trVal = data.values[`${data.scope}:tr`] ? `TR: "${data.values[`${data.scope}:tr`]}"` : '';
+    const enVal = data.values[`${data.scope}:en`] ? `EN: "${data.values[`${data.scope}:en`]}"` : '';
     if (trVal) console.log(`   ${trVal}`);
     if (enVal) console.log(`   ${enVal}`);
 
     if (data.usedIn && data.usedIn.length > 0) {
-      console.log(`   📄 Used in files (${data.usedIn.length}):`);
+      console.log(`   Used in files (${data.usedIn.length}):`);
       data.usedIn.forEach(u => {
         console.log(`      • \x1b[32m${u.file}:${u.lines.join(',')}\x1b[0m`);
       });
     } else {
-      console.log(`   ⚪ No direct usage found in code.`);
+      console.log(`   No direct usage found in code.`);
     }
   });
   console.log(`────────────────────────────────────────────────────────\n`);
@@ -271,10 +271,10 @@ if (require.main === module) {
 
   if (command === 'help' || command === '--help' || command === '-h') {
     console.log(`
-🌐 i18n-indexer.js — Translation Key & Text Search
+i18n-indexer.js — Translation Key & Text Search
 
 Usage:
-  node .agents/repo-intelligence-layer/scripts/i18n-indexer.js [command] [argument]
+  repo-intel i18n [command] [argument]
 
 Commands:
   query <text>     Reverse search by translated text or key name
@@ -286,11 +286,11 @@ Supported sources (auto-discovered): src/i18n/locales/*.json, translations/*.jso
 `);
     process.exit(0);
   } else if (command === 'build' || command === 'index') {
-    console.log('⚡ Building the i18n index...');
+    console.log('Building the i18n index...');
     const res = buildI18nIndex();
     if (res) {
-      console.log(`✅ Indexed ${res.indexData.totalKeys} keys across ${res.indexData.totalFilesScanned} files in ${res.elapsed}ms. Sources: ${res.indexData.scopes.join(', ')}`);
-      console.log(`📁 Saved to: ${OUTPUT_INDEX_PATH}`);
+      console.log(`[OK] Indexed ${res.indexData.totalKeys} keys across ${res.indexData.totalFilesScanned} files in ${res.elapsed}ms. Sources: ${res.indexData.scopes.join(', ')}`);
+      console.log(`Saved to: ${OUTPUT_INDEX_PATH}`);
     }
   } else if (command === 'query' || command === 'find') {
     const queryTerm = args.slice(1).join(' ');

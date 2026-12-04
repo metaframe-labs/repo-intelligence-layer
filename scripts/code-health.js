@@ -10,12 +10,12 @@
  *   5. react-hooks/rules-of-hooks violations (a hook called inside a loop/condition)
  *
  * Commands:
- *   node scripts/code-health.js <file>          → audit a single file
- *   node scripts/code-health.js file <file>     → audit a single file
- *   node scripts/code-health.js summary          → project-wide code health summary
- *   node scripts/code-health.js worst            → the 10 files with the most anti-patterns
- *   node scripts/code-health.js scan             → full project scan, in detail (default)
- *   node scripts/code-health.js help             → help text
+ *   repo-intel health <file>          → audit a single file
+ *   repo-intel health file <file>     → audit a single file
+ *   repo-intel health summary          → project-wide code health summary
+ *   repo-intel health worst            → the 10 files with the most anti-patterns
+ *   repo-intel health scan             → full project scan, in detail (default)
+ *   repo-intel health help             → help text
  */
 
 const fs = require('fs');
@@ -172,7 +172,7 @@ function auditCodeHealth(filePath) {
 
 function printIssues(issues, fileLabel) {
   if (issues.length === 0) {
-    console.log(`\x1b[32m✔ Code health is spotless — no anti-patterns or leftovers found.\x1b[0m`);
+    console.log(`\x1b[32m[OK] Code health is spotless — no anti-patterns or leftovers found.\x1b[0m`);
     if (fileLabel) console.log(`   File: ${fileLabel}`);
     return;
   }
@@ -189,7 +189,7 @@ function printIssues(issues, fileLabel) {
     console.log(`\n\x1b[1m${file}\x1b[0m  (${items.length} findings)`);
     console.log('─'.repeat(70));
     for (const item of items) {
-      const icon = item.severity === 'ERROR' ? '\x1b[31m✖ ERROR  \x1b[0m' : '\x1b[33m⚠ WARNING\x1b[0m';
+      const icon = item.severity === 'ERROR' ? '\x1b[31mERROR  \x1b[0m' : '\x1b[33mWARNING\x1b[0m';
       console.log(`  ${icon}  line ${String(item.line).padEnd(5)}  \x1b[36m${item.rule}\x1b[0m`);
       console.log(`             ${item.message}`);
       console.log(`             \x1b[90m${item.snippet.trim().replace(/\n/g, ' ')}\x1b[0m`);
@@ -214,11 +214,11 @@ function printSummary(allIssues) {
   const sorted = Object.entries(byFile).sort((a, b) => b[1].total - a[1].total);
 
   if (sorted.length === 0) {
-    console.log('\x1b[32m✔ Project code is spotless — no anti-patterns!\x1b[0m');
+    console.log('\x1b[32m[OK] Project code is spotless — no anti-patterns!\x1b[0m');
     return;
   }
 
-  console.log(`\n\x1b[1m🩺 CODE HEALTH SUMMARY\x1b[0m — findings in ${sorted.length} files\n`);
+  console.log(`\n\x1b[1mCODE HEALTH SUMMARY\x1b[0m — findings in ${sorted.length} files\n`);
   console.log('  File'.padEnd(60) + 'ERROR  WARN   TOTAL');
   console.log('─'.repeat(80));
   for (const [file, counts] of sorted) {
@@ -241,10 +241,10 @@ if (require.main === module) {
 
   if (command === 'help' || command === '--help' || command === '-h') {
     console.log(`
-🩺 code-health.js — AST Code Health & Anti-Pattern Linter
+code-health.js — AST Code Health & Anti-Pattern Linter
 
 Usage:
-  node .agents/repo-intelligence-layer/scripts/code-health.js [command] [argument]
+  repo-intel health [command] [argument]
 
 Commands:
   file <file>      List anti-patterns and code health issues for a single file
@@ -257,7 +257,7 @@ Commands:
   } else if (command === 'file' || (!['summary', 'worst', 'scan'].includes(command) && fs.existsSync(command))) {
     const target = command === 'file' ? args[1] : command;
     if (!target) {
-      console.error('Usage: node scripts/code-health.js file <file_path>');
+      console.error('Usage: repo-intel health file <file_path>');
       process.exit(1);
     }
     const abs = path.resolve(REPO_ROOT, target);
@@ -286,9 +286,9 @@ Commands:
       .slice(0, 10);
 
     if (worst10.length === 0) {
-      console.log('\x1b[32m✔ Project is clean — no code health violations!\x1b[0m');
+      console.log('\x1b[32m[OK] Project is clean — no code health violations!\x1b[0m');
     } else {
-      console.log('\n\x1b[1m🔥 TOP 10 FILES BY CODE HEALTH WARNINGS\x1b[0m\n');
+      console.log('\n\x1b[1mTOP 10 FILES BY CODE HEALTH WARNINGS\x1b[0m\n');
       worst10.forEach(([file, list], idx) => {
         const errs = list.filter(i => i.severity === 'ERROR').length;
         const warns = list.filter(i => i.severity === 'WARNING').length;
@@ -300,7 +300,7 @@ Commands:
     // scan
     let allFiles = [];
     for (const dir of SRC_DIRS) allFiles = allFiles.concat(getSourceFiles(dir));
-    console.log(`\n🔍 Auditing ${allFiles.length} files via AST...`);
+    console.log(`\nAuditing ${allFiles.length} files via AST...`);
     const allIssues = allFiles.flatMap(f => auditCodeHealth(f));
     printIssues(allIssues);
   }

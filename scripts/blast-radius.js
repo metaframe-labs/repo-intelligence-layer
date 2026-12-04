@@ -9,14 +9,15 @@
  *   3. Theme Audit           → does the changed file have a theme violation?
  *   4. Emoji Audit           → did an emoji slip into the changed file?
  *   5. i18n Check            → are newly added strings wired up to i18n?
+ *   6. Code Health           → empty catch blocks, debuggers, hook violations?
  *
  * Commands:
- *   node scripts/blast-radius.js <file_path>          → all checks
- *   node scripts/blast-radius.js check <file_path>    → all checks
- *   node scripts/blast-radius.js impact <file_path>   → blast radius only
- *   node scripts/blast-radius.js tsc                   → TypeScript only
- *   node scripts/blast-radius.js changed               → for files changed in the last git commit
- *   node scripts/blast-radius.js full                  → full project-wide audit
+ *   repo-intel blast <file_path>          → all checks
+ *   repo-intel blast check <file_path>    → all checks
+ *   repo-intel blast impact <file_path>   → blast radius only
+ *   repo-intel blast tsc                   → TypeScript only
+ *   repo-intel blast changed               → for files changed in the last git commit
+ *   repo-intel blast full                  → full project-wide audit
  */
 
 const fs            = require('fs');
@@ -27,6 +28,7 @@ const { disabledChecks } = require('../lib/checks');
 const REPO_ROOT      = process.cwd();
 const GRAPH_PATH     = path.join(REPO_ROOT, 'ai-reports', 'knowledge_graph.json');
 const SCRIPTS_DIR    = __dirname;
+const GIT_OPTIONS    = { cwd: REPO_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
 
 // Load the sibling modules
 const themeAudit     = require(path.join(SCRIPTS_DIR, 'theme-audit.js'));
@@ -62,18 +64,18 @@ function runChecks(targetAbs, targetRel) {
 // ─── 1. TypeScript Check ─────────────────────────────────────────────────────
 
 function runTsc() {
-  console.log('\n\x1b[1m[1/5] TypeScript Compile Check\x1b[0m');
+  console.log('\n\x1b[1m[1/6] TypeScript Compile Check\x1b[0m');
   console.log('─'.repeat(60));
   try {
     const out = execSync('npx tsc --noEmit 2>&1', { cwd: REPO_ROOT, encoding: 'utf8', timeout: 60000 });
-    console.log('\x1b[32m  ✔ 0 errors — TypeScript is clean\x1b[0m');
+    console.log('\x1b[32m  [OK] 0 errors — TypeScript is clean\x1b[0m');
     return { passed: true, errors: [] };
   } catch (e) {
     const output = (e.stdout || '') + (e.stderr || '') + (e.message || '');
     const lines  = output.split('\n').filter(l => l.trim() && !l.includes('npm warn'));
     // Count the errors
     const errorLines = lines.filter(l => /error TS\d+/.test(l));
-    console.log(`\x1b[31m  ✖ ${errorLines.length} TypeScript errors detected:\x1b[0m`);
+    console.log(`\x1b[31m  [FAIL] ${errorLines.length} TypeScript errors detected:\x1b[0m`);
     errorLines.slice(0, 10).forEach(l => console.log(`    \x1b[31m${l.trim()}\x1b[0m`));
     if (errorLines.length > 10) console.log(`    \x1b[90m... and ${errorLines.length - 10} more errors\x1b[0m`);
     return { passed: false, errors: errorLines };
@@ -83,23 +85,23 @@ function runTsc() {
 // ─── 2. Blast Radius ──────────────────────────────────────────────────────────
 
 function getBlastRadius(targetRel) {
-  console.log('\n\x1b[1m[2/5] Blast Radius Analysis\x1b[0m');
+  console.log('\n\x1b[1m[2/6] Blast Radius Analysis\x1b[0m');
   console.log('─'.repeat(60));
 
   if (!fs.existsSync(GRAPH_PATH)) {
-    console.log('  \x1b[33m⚠ knowledge_graph.json not found. Build it first: repo-intel watch --once --no-llm\x1b[0m');
+    console.log('  \x1b[33m[WARN] knowledge_graph.json not found. Build it first: repo-intel watch --once --no-llm\x1b[0m');
     return { passed: true, direct: [], indirect: [], total: 0 };
   }
 
   let graph;
   try { graph = JSON.parse(fs.readFileSync(GRAPH_PATH, 'utf8')); }
-  catch { console.log('  \x1b[33m⚠ knowledge_graph.json could not be read\x1b[0m'); return { passed: true, direct: [], indirect: [], total: 0 }; }
+  catch { console.log('  \x1b[33m[WARN] knowledge_graph.json could not be read\x1b[0m'); return { passed: true, direct: [], indirect: [], total: 0 }; }
 
   const nodes = graph.nodes || {};
   const target = targetRel.replace(/\\/g, '/').replace(/^\.\//, '');
 
   if (!nodes[target]) {
-    console.log(`  \x1b[33m⚠ ${target} is not in the knowledge graph, so its impact is unknown. Refresh it: repo-intel watch --once --no-llm\x1b[0m`);
+    console.log(`  \x1b[33m[WARN] ${target} is not in the knowledge graph, so its impact is unknown. Refresh it: repo-intel watch --once --no-llm\x1b[0m`);
     return { passed: true, direct: [], indirect: [], total: 0 };
   }
 
@@ -122,7 +124,7 @@ function getBlastRadius(targetRel) {
   const total = direct.length + indirect.length;
 
   if (total === 0) {
-    console.log('  \x1b[32m✔ No dependents — low risk.\x1b[0m');
+    console.log('  \x1b[32m[OK] No dependents — low risk.\x1b[0m');
   } else {
     const color = total > 5 ? '\x1b[33m' : '\x1b[32m';
     console.log(`  ${color}${direct.length} direct dependents\x1b[0m  (${indirect.length} indirect)`);
@@ -138,7 +140,7 @@ function getBlastRadius(targetRel) {
 // ─── 3. Theme Audit ───────────────────────────────────────────────────────────
 
 function runThemeCheck(targetAbs) {
-  console.log('\n\x1b[1m[3/5] Theme Token Audit\x1b[0m');
+  console.log('\n\x1b[1m[3/6] Theme Token Audit\x1b[0m');
   console.log('─'.repeat(60));
 
   try {
@@ -147,19 +149,19 @@ function runThemeCheck(targetAbs) {
     const warnings = violations.filter(v => v.severity === 'WARNING').length;
 
     if (violations.length === 0) {
-      console.log('  \x1b[32m✔ No theme violations\x1b[0m');
+      console.log('  \x1b[32m[OK] No theme violations\x1b[0m');
     } else {
-      if (errors > 0) console.log(`  \x1b[31m✖ ${errors} theme ERROR (hardcoded Tailwind color)\x1b[0m`);
-      if (warnings > 0) console.log(`  \x1b[33m⚠ ${warnings} theme WARNING (hardcoded hex/rgb)\x1b[0m`);
+      if (errors > 0) console.log(`  \x1b[31m[FAIL] ${errors} theme ERROR (hardcoded Tailwind color)\x1b[0m`);
+      if (warnings > 0) console.log(`  \x1b[33m[WARN] ${warnings} theme WARNING (hardcoded hex/rgb)\x1b[0m`);
       violations.slice(0, 5).forEach(v => {
-        const icon = v.severity === 'ERROR' ? '\x1b[31m✖\x1b[0m' : '\x1b[33m⚠\x1b[0m';
+        const icon = v.severity === 'ERROR' ? '\x1b[31m[FAIL]\x1b[0m' : '\x1b[33m[WARN]\x1b[0m';
         console.log(`    ${icon} line ${v.line}: \x1b[33m${v.match}\x1b[0m`);
       });
       if (violations.length > 5) console.log(`    \x1b[90m... and ${violations.length - 5} more violations\x1b[0m`);
     }
     return { passed: errors === 0, violations };
   } catch (e) {
-    console.log(`  \x1b[33m⚠ Theme audit could not run: ${e.message}\x1b[0m`);
+    console.log(`  \x1b[33m[WARN] Theme audit could not run: ${e.message}\x1b[0m`);
     return { passed: true, violations: [] };
   }
 }
@@ -167,7 +169,7 @@ function runThemeCheck(targetAbs) {
 // ─── 4. Emoji Audit ───────────────────────────────────────────────────────────
 
 function runEmojiCheck(targetAbs) {
-  console.log('\n\x1b[1m[4/5] Emoji Audit\x1b[0m');
+  console.log('\n\x1b[1m[4/6] Emoji Audit\x1b[0m');
   console.log('─'.repeat(60));
 
   try {
@@ -176,17 +178,17 @@ function runEmojiCheck(targetAbs) {
     const errors     = violations.filter(v => v.severity === 'ERROR').length;
 
     if (violations.length === 0) {
-      console.log('  \x1b[32m✔ No emoji violations\x1b[0m');
+      console.log('  \x1b[32m[OK] No emoji violations\x1b[0m');
     } else {
-      if (criticals > 0) console.log(`  \x1b[35m✖ ${criticals} CRITICAL emoji (visible in the UI)\x1b[0m`);
-      if (errors > 0)    console.log(`  \x1b[31m✖ ${errors} emoji ERROR (string literal)\x1b[0m`);
+      if (criticals > 0) console.log(`  \x1b[35m[FAIL] ${criticals} CRITICAL emoji (visible in the UI)\x1b[0m`);
+      if (errors > 0)    console.log(`  \x1b[31m[FAIL] ${errors} emoji ERROR (string literal)\x1b[0m`);
       violations.slice(0, 5).forEach(v => {
         console.log(`    line ${v.line}: \x1b[33m${v.emojis.join(' ')}\x1b[0m  \x1b[90m${v.lineContent.slice(0, 60)}\x1b[0m`);
       });
     }
     return { passed: criticals === 0 && errors === 0, violations };
   } catch (e) {
-    console.log(`  \x1b[33m⚠ Emoji audit skipped: ${e.message}\x1b[0m`);
+    console.log(`  \x1b[33m[WARN] Emoji audit skipped: ${e.message}\x1b[0m`);
     return { passed: true, violations: [] };
   }
 }
@@ -194,12 +196,12 @@ function runEmojiCheck(targetAbs) {
 // ─── 5. i18n Check ────────────────────────────────────────────────────────────
 
 function runI18nCheck(targetAbs) {
-  console.log('\n\x1b[1m[5/5] i18n Wiring Check\x1b[0m');
+  console.log('\n\x1b[1m[5/6] i18n Wiring Check\x1b[0m');
   console.log('─'.repeat(60));
 
   let content;
   try { content = fs.readFileSync(targetAbs, 'utf8'); } catch {
-    console.log('  \x1b[33m⚠ Could not read the file\x1b[0m');
+    console.log('  \x1b[33m[WARN] Could not read the file\x1b[0m');
     return { passed: true, issues: [] };
   }
 
@@ -231,12 +233,12 @@ function runI18nCheck(targetAbs) {
 
   if (issues.length === 0) {
     if (hasTranslation) {
-      console.log('  \x1b[32m✔ useTranslation is active — i18n is wired up\x1b[0m');
+      console.log('  \x1b[32m[OK] useTranslation is active — i18n is wired up\x1b[0m');
     } else {
       console.log('  \x1b[90m  useTranslation not found — this file may not use translations\x1b[0m');
     }
   } else {
-    console.log(`  \x1b[33m⚠ ${issues.length} potential hardcoded strings detected:\x1b[0m`);
+    console.log(`  \x1b[33m[WARN] ${issues.length} potential hardcoded strings detected:\x1b[0m`);
     issues.slice(0, 5).forEach(i => {
       console.log(`    line ${i.line}: \x1b[33m"${i.text}"\x1b[0m`);
     });
@@ -258,19 +260,19 @@ function runCodeHealthCheck(targetAbs) {
     const warnings = issues.filter(i => i.severity === 'WARNING').length;
 
     if (issues.length === 0) {
-      console.log('  \x1b[32m✔ Code health is clean — no debugger/silent-fail issues\x1b[0m');
+      console.log('  \x1b[32m[OK] Code health is clean — no debugger/silent-fail issues\x1b[0m');
     } else {
-      if (errors > 0) console.log(`  \x1b[31m✖ ${errors} critical code-health ERROR (empty catch / debugger / hook violation)\x1b[0m`);
-      if (warnings > 0) console.log(`  \x1b[33m⚠ ${warnings} code-health WARNING (console.log / any escape)\x1b[0m`);
+      if (errors > 0) console.log(`  \x1b[31m[FAIL] ${errors} critical code-health ERROR (empty catch / debugger / hook violation)\x1b[0m`);
+      if (warnings > 0) console.log(`  \x1b[33m[WARN] ${warnings} code-health WARNING (console.log / any escape)\x1b[0m`);
       issues.slice(0, 5).forEach(i => {
-        const icon = i.severity === 'ERROR' ? '\x1b[31m✖\x1b[0m' : '\x1b[33m⚠\x1b[0m';
+        const icon = i.severity === 'ERROR' ? '\x1b[31m[FAIL]\x1b[0m' : '\x1b[33m[WARN]\x1b[0m';
         console.log(`    ${icon} line ${i.line}: \x1b[36m${i.rule}\x1b[0m - ${i.message}`);
       });
       if (issues.length > 5) console.log(`    \x1b[90m... and ${issues.length - 5} more findings\x1b[0m`);
     }
     return { passed: errors === 0, issues };
   } catch (e) {
-    console.log(`  \x1b[33m⚠ Code health audit skipped: ${e.message}\x1b[0m`);
+    console.log(`  \x1b[33m[WARN] Code health audit skipped: ${e.message}\x1b[0m`);
     return { passed: true, issues: [] };
   }
 }
@@ -294,7 +296,7 @@ function printSummary(results, targetRel) {
   ];
 
   for (const c of checks) {
-    const icon = c.result.skipped ? '\x1b[90m–\x1b[0m' : c.result.passed ? '\x1b[32m✔\x1b[0m' : '\x1b[31m✖\x1b[0m';
+    const icon = c.result.skipped ? '\x1b[90m[SKIP]\x1b[0m' : c.result.passed ? '\x1b[32m[OK]  \x1b[0m' : '\x1b[31m[FAIL]\x1b[0m';
     console.log(`  ${icon}  ${c.name}${c.result.skipped ? '  \x1b[90m(off for this project)\x1b[0m' : ''}`);
   }
 
@@ -323,8 +325,8 @@ function printSummary(results, targetRel) {
 
 function getChangedFiles() {
   try {
-    const staged   = execSync('git diff --cached --name-only', { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
-    const unstaged = execSync('git diff --name-only', { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
+    const staged   = execSync('git diff --cached --name-only', GIT_OPTIONS).trim();
+    const unstaged = execSync('git diff --name-only', GIT_OPTIONS).trim();
     const all      = [...new Set([...staged.split('\n'), ...unstaged.split('\n')])].filter(f => f && /\.(tsx?|jsx?)$/.test(f));
     return all;
   } catch {
@@ -361,7 +363,7 @@ function runFullAudit() {
   } catch {}
 
   console.log('\n' + '═'.repeat(60));
-  console.log(`  TypeScript: ${tsc.passed ? '\x1b[32m✔ Clean\x1b[0m' : `\x1b[31m✖ ${tsc.errors.length} errors\x1b[0m`}`);
+  console.log(`  TypeScript: ${tsc.passed ? '\x1b[32m[OK] Clean\x1b[0m' : `\x1b[31m[FAIL] ${tsc.errors.length} errors\x1b[0m`}`);
   console.log('═'.repeat(60) + '\n');
 }
 
@@ -373,13 +375,13 @@ if (require.main === module) {
 
   if (command === 'help' || command === '--help' || command === '-h') {
     console.log(`
-🛡 blast-radius.js — Change Safety & Impact Chain
+blast-radius.js — Change Safety & Impact Chain
 
 Usage:
-  node .agents/repo-intelligence-layer/scripts/blast-radius.js [command|file]
+  repo-intel blast [command|file]
 
 Commands:
-  <file_path>      Full 5-part check chain (TSC -> Blast Radius -> Theme -> Emoji -> i18n)
+  <file_path>      All 6 checks (TSC -> Blast Radius -> Theme -> Emoji -> i18n -> Code Health)
   check <file>     Runs the full safety audit for the given file
   changed          Audits every git staged/unstaged changed file in turn
   full             Reports TSC, theme summary, and emoji summary for the whole project in one pass
@@ -394,12 +396,12 @@ Commands:
   if (!command || command === 'check') {
     const target = args[command === 'check' ? 1 : 0];
     if (!target) {
-      console.error('Usage: node scripts/blast-radius.js <file_path>');
-      console.error('       node scripts/blast-radius.js check <file_path>');
-      console.error('       node scripts/blast-radius.js tsc');
-      console.error('       node scripts/blast-radius.js changed');
-      console.error('       node scripts/blast-radius.js full');
-      console.error('       node scripts/blast-radius.js help');
+      console.error('Usage: repo-intel blast <file_path>');
+      console.error('       repo-intel blast check <file_path>');
+      console.error('       repo-intel blast tsc');
+      console.error('       repo-intel blast changed');
+      console.error('       repo-intel blast full');
+      console.error('       repo-intel blast help');
       process.exit(1);
     }
     const targetAbs = absPath(target);
@@ -419,7 +421,7 @@ Commands:
 
   } else if (command === 'impact') {
     const target = args[1];
-    if (!target) { console.error('Usage: node scripts/blast-radius.js impact <file_path>'); process.exit(1); }
+    if (!target) { console.error('Usage: repo-intel blast impact <file_path>'); process.exit(1); }
     getBlastRadius(relPath(absPath(target)));
 
   } else if (command === 'tsc') {
@@ -445,7 +447,7 @@ Commands:
       const themeErrors = theme.filter(v => v.severity === 'ERROR').length;
       const emojCrits   = emoji.filter(v => v.severity === 'CRITICAL').length;
       const emojErrors  = emoji.filter(v => v.severity === 'ERROR').length;
-      const mark = (name, count, label = '') => disabled.has(name) ? '\x1b[90moff\x1b[0m' : count === 0 ? '\x1b[32m✔\x1b[0m' : `\x1b[31m✖ ${count}${label}\x1b[0m`;
+      const mark = (name, count, label = '') => disabled.has(name) ? '\x1b[90moff\x1b[0m' : count === 0 ? '\x1b[32mOK\x1b[0m' : `\x1b[31mFAIL ${count}${label}\x1b[0m`;
       console.log(`  Theme: ${mark('theme', themeErrors, ' ERROR')}  Emoji: ${mark('emoji', emojCrits + emojErrors)}`);
       if (themeErrors > 0 || emojCrits > 0 || emojErrors > 0) anyFailed = true;
     }

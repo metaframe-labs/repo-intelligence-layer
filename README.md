@@ -102,7 +102,7 @@ The MCP server also sends the same guidance to clients that support server instr
    ┌──────────────────────────────────┼──────────────────────────────────┐
    ▼                                  ▼                                  ▼
 [DOMAIN NAVIGATORS]             [KNOWLEDGE GRAPH]               [CLOSED-LOOP GUARDRAIL]
-• route-navigator.js            • depencies.js                  • blast-radius.js (6 gates)
+• route-navigator.js            • dependencies.js               • blast-radius.js (6 gates)
 • supabase-mapper.js              (query, file, deps, callers)    ├─ 1. TypeScript compiler
 • i18n-indexer.js                                                 ├─ 2. Blast radius / impact
                                                                   ├─ 3. Theme token enforcer
@@ -119,7 +119,7 @@ All path/convention discovery (source dirs, Expo Router vs. React Navigation, i1
 
 Every tool is reachable two ways: `repo-intel <alias> <command> [arg]` (CLI) or as an MCP tool of the same full name, taking `{ command, arg }`.
 
-### 1. `kg` (`kg_query`, script: `depencies.js`) — Knowledge Graph & AST Query Engine
+### 1. `kg` (`kg_query`, script: `dependencies.js`) — Knowledge Graph & AST Query Engine
 - `query <term>` — Search file paths, purposes, and entity names by substring.
 - `file <path>` — Print an objective **Identity Card** (framework, role, risk, exports, size, stability).
 - `dependents <path>` — Who imports this file? (Direct upstream dependents).

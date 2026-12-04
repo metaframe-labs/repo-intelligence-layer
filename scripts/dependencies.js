@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 // Query ai-reports/knowledge_graph.json without dumping the raw JSON into an LLM's context.
 // Usage:
-//   node scripts/dependencies.js query <term>       search path / purpose / entities by substring
-//   node scripts/dependencies.js file <path>         exact node lookup (path as stored in the graph)
-//   node scripts/dependencies.js dependents <path>   list files that import <path>
-//   node scripts/dependencies.js deps <path>          list files/packages <path> imports
-//   node scripts/dependencies.js callers <fnName>     list files whose AST-derived call list references <fnName>
-//   node scripts/dependencies.js where <Component>    which files render <Component> in JSX
-//   node scripts/dependencies.js style <Component>    most-used "name" prop values on <Component> (icon sets etc.)
-//   node scripts/dependencies.js impact <path>        transitive dependents + risk level (LOW/MEDIUM/HIGH)
-//   node scripts/dependencies.js change <path>         only the screens (routes) affected if <path> changes
-//   node scripts/dependencies.js similar <path>        most similar files (provider embeddings if available, else word-based fallback)
+//   repo-intel kg query <term>       search path / purpose / entities by substring
+//   repo-intel kg file <path>         exact node lookup (path as stored in the graph)
+//   repo-intel kg dependents <path>   list files that import <path>
+//   repo-intel kg deps <path>          list files/packages <path> imports
+//   repo-intel kg callers <fnName>     list files whose AST-derived call list references <fnName>
+//   repo-intel kg where <Component>    which files render <Component> in JSX
+//   repo-intel kg style <Component>    most-used "name" prop values on <Component> (icon sets etc.)
+//   repo-intel kg impact <path>        transitive dependents + risk level (LOW/MEDIUM/HIGH)
+//   repo-intel kg change <path>         only the screens (routes) affected if <path> changes
+//   repo-intel kg similar <path>        most similar files (provider embeddings if available, else word-based fallback)
 
 const fs = require('fs');
 const path = require('path');
@@ -20,12 +20,14 @@ const detect = require('../lib/detect');
 const { findModuleReferences } = require('../lib/imports');
 
 const REPO_ROOT = process.cwd();
+// stderr is discarded: outside a Git repository these lookups simply yield nothing.
+const GIT_OPTIONS = { cwd: REPO_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
 const GRAPH_PATH = path.join(REPO_ROOT, 'ai-reports', 'knowledge_graph.json');
 const EMBED_CACHE_PATH = path.join(REPO_ROOT, 'ai-reports', 'embeddings_cache.json');
 
 function loadGraph() {
   if (!fs.existsSync(GRAPH_PATH)) {
-    console.error(`Knowledge graph not found at ${GRAPH_PATH}. Run the analysis tool first.`);
+    console.error(`Knowledge graph not found at ${GRAPH_PATH}. Build it with: repo-intel watch --once --no-llm`);
     process.exit(1);
   }
   return JSON.parse(fs.readFileSync(GRAPH_PATH, 'utf8'));
@@ -70,7 +72,7 @@ function findImportLines(filePath, targetPath) {
 // match on an already-specific function name, so multiple hits there are just normal call sites.
 function formatWithLines(filePath, lines, { warnOnMultiple = false } = {}) {
   if (!lines.length) return `${filePath} (no line found)`;
-  const warning = warnOnMultiple && lines.length > 1 ? '  ⚠️ multiple matches, double-check' : '';
+  const warning = warnOnMultiple && lines.length > 1 ? '  [WARN] multiple matches, double-check' : '';
   return `${filePath}:${lines.join(',')}${warning}`;
 }
 
@@ -101,15 +103,15 @@ function findStaleFiles(generatedAtMs) {
 function printFreshnessBanner(graph) {
   const generatedAtMs = graph.generatedAt ? new Date(graph.generatedAt).getTime() : null;
   if (!generatedAtMs) {
-    console.log('📅 Graph date unknown (no generatedAt field).\n');
+    console.log('Graph date unknown (no generatedAt field).\n');
     return;
   }
-  console.log(`📅 Graph date: ${formatDate(generatedAtMs)} (${formatAge(generatedAtMs)})`);
+  console.log(`Graph date: ${formatDate(generatedAtMs)} (${formatAge(generatedAtMs)})`);
   const stale = findStaleFiles(generatedAtMs);
   if (stale.length > 0) {
     const preview = stale.slice(0, 5).join(', ') + (stale.length > 5 ? `, +${stale.length - 5} more` : '');
-    console.log(`⚠️  ${stale.length} file(s) have changed since this date: ${preview}`);
-    console.log('   Results touching these files may be stale — consider re-running the analysis tool.');
+    console.log(`[WARN] ${stale.length} file(s) have changed since this date: ${preview}`);
+    console.log('   Results touching these files may be stale — refresh with: repo-intel watch --once --no-llm');
   }
   console.log('');
 }
@@ -117,7 +119,7 @@ function printFreshnessBanner(graph) {
 function printNode(filePath, node) {
   const importedByCount = (node.importedBy || []).length;
   const route = node.objective && node.objective.route ? ` ${node.objective.route}` : '';
-  console.log(`📄 ${filePath}${route} · ${importedByCount} dependent(s)`);
+  console.log(`${filePath}${route} · ${importedByCount} dependent(s)`);
   const purpose = node.semantic && node.semantic.purpose ? node.semantic.purpose : '(no description)';
   console.log(`${purpose} · ${node.objective.framework}`);
   const entityNames = (node.entities || []).map(e => e.name).filter(Boolean);
@@ -339,9 +341,9 @@ function deriveFramework(node) {
 // Returns null if the file has no git history yet (untracked/new) or git isn't available.
 function computeStability(filePath) {
   try {
-    const lastCommit = execFileSync('git', ['log', '-1', '--format=%H', '--', filePath], { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
+    const lastCommit = execFileSync('git', ['log', '-1', '--format=%H', '--', filePath], GIT_OPTIONS).trim();
     if (!lastCommit) return null;
-    const count = execFileSync('git', ['rev-list', '--count', `${lastCommit}..HEAD`], { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
+    const count = execFileSync('git', ['rev-list', '--count', `${lastCommit}..HEAD`], GIT_OPTIONS).trim();
     return parseInt(count, 10);
   } catch {
     return null;
@@ -488,7 +490,7 @@ function cmdChange(filePath) {
   }
   const groups = [...new Set(routes.map(friendlyScreenName))];
   console.log(`What breaks? (${filePath})`);
-  groups.forEach(g => console.log(`  ✓ ${g}`));
+  groups.forEach(g => console.log(`  - ${g}`));
 }
 
 function nodeSimilarityText(filePath, node) {
@@ -576,7 +578,7 @@ async function cmdSimilar(filePath) {
     saveEmbedCache(cache);
   } catch (err) {
     usedEmbeddings = false;
-    console.log(`⚠️  Embeddings are unavailable (${err.message}). Falling back to word-based similarity.`);
+    console.log(`[WARN] Embeddings are unavailable (${err.message}). Falling back to word-based similarity.`);
     console.log(`   To enable embeddings, check the active selection with: repo-intel config show\n`);
     const targetVec = bowVector(nodeSimilarityText(filePath, targetNode));
     for (const [p, node] of others) {
@@ -605,10 +607,10 @@ const [, , cmd, arg] = process.argv;
 
 if (cmd === 'help' || cmd === '--help' || cmd === '-h') {
   console.log(`
-🧠 depencies.js — Repo Intelligence Core Dependency & Knowledge Graph
+repo-intel kg — Dependency & Knowledge Graph
 
 Usage:
-  node .agents/repo-intelligence-layer/scripts/depencies.js <command> <argument>
+  repo-intel kg <command> <argument>
 
 Commands:
   query <term>         Substring search across file paths, purpose, and entity names
@@ -628,7 +630,7 @@ Commands:
 }
 
 if (!cmd || !arg) {
-  console.log('Usage: node scripts/dependencies.js <query|file|dependents|deps|callers|where|style|impact|change|similar|help> <term>');
+  console.log('Usage: repo-intel kg <query|file|dependents|deps|callers|where|style|impact|change|similar|help> <term>');
   process.exit(1);
 }
 

@@ -9,12 +9,12 @@
  * is opened from (callers).
  *
  * Commands:
- *   node scripts/route-navigator.js               → full route map
- *   node scripts/route-navigator.js map           → full route map
- *   node scripts/route-navigator.js screen <name> → single-screen detail
- *   node scripts/route-navigator.js callers <name>→ who navigates to this screen?
- *   node scripts/route-navigator.js params <name> → this screen's expected params
- *   node scripts/route-navigator.js tree          → hierarchical tree view
+ *   repo-intel route               → full route map
+ *   repo-intel route map           → full route map
+ *   repo-intel route screen <name> → single-screen detail
+ *   repo-intel route callers <name>→ who navigates to this screen?
+ *   repo-intel route params <name> → this screen's expected params
+ *   repo-intel route tree          → hierarchical tree view
  */
 
 const fs = require('fs');
@@ -441,10 +441,10 @@ if (require.main === module) {
 
   if (command === 'help' || command === '--help' || command === '-h') {
     console.log(`
-🗺 route-navigator.js — Expo Router Route Map
+route-navigator.js — Expo Router Route Map
 
 Usage:
-  node .agents/repo-intelligence-layer/scripts/route-navigator.js [command] [route]
+  repo-intel route [command] [route]
 
 Commands:
   tree             File-based route tree (every app/ root)
@@ -461,15 +461,15 @@ Commands:
 
   if (command === 'screen') {
     const name = args.slice(1).join(' ');
-    if (!name) { console.error('Usage: node scripts/route-navigator.js screen <route>'); process.exit(1); }
+    if (!name) { console.error('Usage: repo-intel route screen <route>'); process.exit(1); }
     printScreen(data, name);
   } else if (command === 'callers') {
     const name = args.slice(1).join(' ');
-    if (!name) { console.error('Usage: node scripts/route-navigator.js callers <route>'); process.exit(1); }
+    if (!name) { console.error('Usage: repo-intel route callers <route>'); process.exit(1); }
     printCallers(data, name);
   } else if (command === 'params') {
     const name = args.slice(1).join(' ');
-    if (!name) { console.error('Usage: node scripts/route-navigator.js params <route>'); process.exit(1); }
+    if (!name) { console.error('Usage: repo-intel route params <route>'); process.exit(1); }
     printParams(data, name);
   } else if (command === 'tree') {
     printTree(data);
