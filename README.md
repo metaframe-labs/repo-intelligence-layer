@@ -225,6 +225,9 @@ repo-intel watch --provider lmstudio --model <model-id>
 - After upgrading the package, run the indexer once: graphs built by an older analyzer are refreshed, and existing summaries are kept.
 - Deleted and moved files are removed from the graph. When files are added or removed, the structure of the others is re-read (without model calls) so that imports resolve correctly.
 - Files shorter than 50 characters, such as one-line barrels, are indexed without a summary.
+- Cloud providers (Anthropic, OpenAI, Google Gemini, OpenRouter) process 4 files in parallel; local and OpenAI-compatible servers process 1. Override with `--concurrency <n>` or `REPO_INTELLIGENCE_CONCURRENCY` (1-32). For Ollama, also raise `OLLAMA_NUM_PARALLEL` on the server.
+- Rate limits and temporary overload (HTTP 429, 503, 529) are retried up to three times, honoring `Retry-After`.
+- While summaries are generated, the graph is saved every few seconds.
 - Incremental: only new or changed files are re-analyzed (content-hash based).
 - Progress is logged to stderr. No server is started and no port is opened.
 - Everything else in this package works without it — the indexer only feeds the graph-dependent commands.

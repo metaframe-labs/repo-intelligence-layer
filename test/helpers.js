@@ -51,16 +51,25 @@ function createProject(t, files = {}) {
 
 /** A stand-in for the Ollama API. Set `mode` to 'ok', 'bad' (unusable output), or 'down'. */
 async function startFakeOllama(t) {
-  const fake = { mode: 'ok', calls: 0 };
+  const fake = { mode: 'ok', calls: 0, delay: 0, active: 0, peak: 0, rateLimits: 0 };
   const server = http.createServer((req, res) => {
     req.resume();
     req.on('end', () => {
       fake.calls++;
+      if (fake.rateLimits > 0) {
+        fake.rateLimits--;
+        res.writeHead(429, { 'retry-after': '0' });
+        return res.end('slow down');
+      }
       if (fake.mode === 'down') {
         res.statusCode = 500;
         return res.end('unavailable');
       }
-      res.end(JSON.stringify({ response: fake.mode === 'bad' ? 'not json' : '{"purpose":"Provides a value."}' }));
+      fake.peak = Math.max(fake.peak, ++fake.active);
+      setTimeout(() => {
+        fake.active--;
+        res.end(JSON.stringify({ response: fake.mode === 'bad' ? 'not json' : '{"purpose":"Provides a value."}' }));
+      }, fake.delay);
     });
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

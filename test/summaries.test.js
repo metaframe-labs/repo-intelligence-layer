@@ -65,3 +65,50 @@ test('an analyzer upgrade refreshes the structure and keeps summaries', async (t
   assert.equal(fake.calls, 0);
   assert.equal(summarized(project), 2);
 });
+
+test('requests run in parallel up to the chosen limit', async (t) => {
+  const fake = await startFakeOllama(t);
+  const project = createProject(t, sources(9));
+  fake.delay = 100;
+
+  await project.cli(['watch', '--once'], fake.env);
+  assert.equal(fake.peak, 1, 'a local provider works through one file at a time');
+
+  project.remove('ai-reports');
+  fake.peak = 0;
+  await project.cli(['watch', '--once', '--concurrency', '3'], fake.env);
+  assert.equal(fake.peak, 3);
+  assert.equal(summarized(project), 9);
+  assert.equal(Object.keys(project.json('ai-reports/.state.json')).length, 9);
+});
+
+test('a failing provider is still cut off when requests run in parallel', async (t) => {
+  const fake = await startFakeOllama(t);
+  const project = createProject(t, sources(20));
+  fake.mode = 'down';
+
+  await project.cli(['watch', '--once', '--concurrency', '4'], fake.env);
+  assert.ok(fake.calls <= 6, 'at most the limit plus the requests already in flight, got ' + fake.calls);
+  assert.equal(Object.keys(project.nodes()).length, 20);
+});
+
+test('rate-limited requests are retried', async (t) => {
+  const fake = await startFakeOllama(t);
+  const project = createProject(t, sources(1));
+  fake.rateLimits = 2;
+
+  await project.cli(['watch', '--once'], fake.env);
+  assert.equal(fake.calls, 3);
+  assert.equal(summarized(project), 1);
+});
+
+test('concurrency defaults by provider and rejects invalid values', async (t) => {
+  const { resolveConcurrency } = require('../lib/llm');
+  delete process.env.REPO_INTELLIGENCE_CONCURRENCY;
+  assert.equal(resolveConcurrency({ provider: 'anthropic' }), 4);
+  assert.equal(resolveConcurrency({ provider: 'lmstudio' }), 1);
+
+  const run = await createProject(t, sources(1)).cli(['watch', '--once', '--concurrency', '0']);
+  assert.equal(run.code, 1);
+  assert.match(run.output, /Concurrency must be/);
+});
