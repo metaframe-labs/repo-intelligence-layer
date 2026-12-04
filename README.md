@@ -206,7 +206,7 @@ The indexer (file summaries) and `kg similar` (embeddings) are the only features
 
 | Provider id | Service | API key variable | Default model | Embeddings |
 | --- | --- | --- | --- | --- |
-| `ollama` | Local Ollama | none | `gemma4:26b` | Yes |
+| `ollama` | Local Ollama | none | `gemma4:12b` | Yes |
 | `lmstudio` | Local LM Studio server | none | none, choose one | Yes (choose a model) |
 | `anthropic` | Anthropic | `ANTHROPIC_API_KEY` | `claude-haiku-5-5` | No |
 | `openai` | OpenAI | `OPENAI_API_KEY` | none, choose one | Yes |
@@ -229,8 +229,8 @@ repo-intel config reset
 ### Local providers
 
 ```bash
-# Ollama (default, http://localhost:11434)
-repo-intel watch --once --model gemma4:12b
+# Ollama (default provider, http://localhost:11434), with a non-default model
+repo-intel watch --once --model gemma4:26b
 
 # LM Studio (start its local server first, http://localhost:1234/v1)
 repo-intel models --provider lmstudio
