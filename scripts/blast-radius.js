@@ -22,6 +22,7 @@
 const fs            = require('fs');
 const path          = require('path');
 const { execSync }  = require('child_process');
+const { disabledChecks } = require('../lib/checks');
 
 const REPO_ROOT      = process.cwd();
 const GRAPH_PATH     = path.join(REPO_ROOT, 'ai-reports', 'knowledge_graph.json');
@@ -34,6 +35,29 @@ const codeHealth     = require(path.join(SCRIPTS_DIR, 'code-health.js'));
 
 function relPath(p) { return path.relative(REPO_ROOT, p).replace(/\\/g, '/'); }
 function absPath(p) { return path.resolve(REPO_ROOT, p); }
+
+function loadDisabledChecks() {
+  try {
+    return disabledChecks(REPO_ROOT);
+  } catch (e) {
+    console.error(`\x1b[31m${e.message}\x1b[0m`);
+    process.exit(1);
+  }
+}
+
+// Run every check that applies to this project against one file.
+function runChecks(targetAbs, targetRel) {
+  const disabled = loadDisabledChecks();
+  const run = (name, check) => (disabled.has(name) ? { passed: true, skipped: true } : check());
+  return {
+    tsc:    run('tsc', runTsc),
+    impact: run('impact', () => getBlastRadius(targetRel)),
+    theme:  run('theme', () => runThemeCheck(targetAbs)),
+    emoji:  run('emoji', () => runEmojiCheck(targetAbs)),
+    i18n:   run('i18n', () => runI18nCheck(targetAbs)),
+    health: run('health', () => runCodeHealthCheck(targetAbs)),
+  };
+}
 
 // ─── 1. TypeScript Check ─────────────────────────────────────────────────────
 
@@ -270,9 +294,11 @@ function printSummary(results, targetRel) {
   ];
 
   for (const c of checks) {
-    const icon = c.result.passed ? '\x1b[32m✔\x1b[0m' : '\x1b[31m✖\x1b[0m';
-    console.log(`  ${icon}  ${c.name}`);
+    const icon = c.result.skipped ? '\x1b[90m–\x1b[0m' : c.result.passed ? '\x1b[32m✔\x1b[0m' : '\x1b[31m✖\x1b[0m';
+    console.log(`  ${icon}  ${c.name}${c.result.skipped ? '  \x1b[90m(off for this project)\x1b[0m' : ''}`);
   }
+
+  const ran = checks.filter(c => !c.result.skipped).length;
 
   if (results.impact.total > 0) {
     console.log(`\n  Affected file count: \x1b[33m${results.impact.direct.length} direct\x1b[0m  ${results.impact.indirect.length} indirect`);
@@ -280,7 +306,9 @@ function printSummary(results, targetRel) {
 
   console.log('─'.repeat(60));
   if (passed) {
-    console.log('\x1b[32m  RESULT: Change is safe — all 6 checks passed.\x1b[0m');
+    console.log(ran
+      ? `\x1b[32m  RESULT: Change is safe — all ${ran} enabled checks passed.\x1b[0m`
+      : '\x1b[33m  RESULT: Nothing was verified — every check is off.\x1b[0m');
   } else {
     const failed = checks.filter(c => !c.result.passed).map(c => c.name);
     console.log(`\x1b[31m  RESULT: ${failed.length} check(s) FAILED — fix before committing!\x1b[0m`);
@@ -384,14 +412,7 @@ Commands:
 
     console.log(`\n\x1b[1m BLAST-RADIUS AUDIT\x1b[0m  →  \x1b[36m${targetRel}\x1b[0m`);
 
-    const results = {
-      tsc:    runTsc(),
-      impact: getBlastRadius(targetRel),
-      theme:  runThemeCheck(targetAbs),
-      emoji:  runEmojiCheck(targetAbs),
-      i18n:   runI18nCheck(targetAbs),
-      health: runCodeHealthCheck(targetAbs),
-    };
+    const results = runChecks(targetAbs, targetRel);
 
     const passed = printSummary(results, targetRel);
     process.exit(passed ? 0 : 1);
@@ -412,24 +433,25 @@ Commands:
       process.exit(0);
     }
     console.log(`\n\x1b[1mAuditing ${files.length} changed file(s)...\x1b[0m`);
+    const disabled = loadDisabledChecks();
     let anyFailed = false;
     for (const f of files) {
       const abs = absPath(f);
       if (!fs.existsSync(abs)) continue;
       console.log(`\n${'─'.repeat(60)}`);
       console.log(`\x1b[1m${f}\x1b[0m`);
-      const theme = themeAudit.auditFile(abs);
-      const emoji = emojiLinter.auditFile(abs);
+      const theme = disabled.has('theme') ? [] : themeAudit.auditFile(abs);
+      const emoji = disabled.has('emoji') ? [] : emojiLinter.auditFile(abs);
       const themeErrors = theme.filter(v => v.severity === 'ERROR').length;
       const emojCrits   = emoji.filter(v => v.severity === 'CRITICAL').length;
       const emojErrors  = emoji.filter(v => v.severity === 'ERROR').length;
-      console.log(`  Theme: ${themeErrors === 0 ? '\x1b[32m✔\x1b[0m' : `\x1b[31m✖ ${themeErrors} ERROR\x1b[0m`}  Emoji: ${emojCrits + emojErrors === 0 ? '\x1b[32m✔\x1b[0m' : `\x1b[31m✖ ${emojCrits + emojErrors}\x1b[0m`}`);
+      const mark = (name, count, label = '') => disabled.has(name) ? '\x1b[90moff\x1b[0m' : count === 0 ? '\x1b[32m✔\x1b[0m' : `\x1b[31m✖ ${count}${label}\x1b[0m`;
+      console.log(`  Theme: ${mark('theme', themeErrors, ' ERROR')}  Emoji: ${mark('emoji', emojCrits + emojErrors)}`);
       if (themeErrors > 0 || emojCrits > 0 || emojErrors > 0) anyFailed = true;
     }
     // Run TSC once
     console.log('');
-    const tsc = runTsc();
-    if (!tsc.passed) anyFailed = true;
+    if (!disabled.has('tsc') && !runTsc().passed) anyFailed = true;
     process.exit(anyFailed ? 1 : 0);
 
   } else if (command === 'full') {
@@ -441,14 +463,7 @@ Commands:
     if (fs.existsSync(targetAbs)) {
       const targetRel = relPath(targetAbs);
       console.log(`\n\x1b[1m BLAST-RADIUS AUDIT\x1b[0m  →  \x1b[36m${targetRel}\x1b[0m`);
-      const results = {
-        tsc:    runTsc(),
-        impact: getBlastRadius(targetRel),
-        theme:  runThemeCheck(targetAbs),
-        emoji:  runEmojiCheck(targetAbs),
-        i18n:   runI18nCheck(targetAbs),
-        health: runCodeHealthCheck(targetAbs),
-      };
+      const results = runChecks(targetAbs, targetRel);
       const passed = printSummary(results, targetRel);
       process.exit(passed ? 0 : 1);
     } else {

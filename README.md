@@ -145,6 +145,18 @@ repo-intel blast check <file_path>
 5. **i18n Integrity:** Flags untranslated hardcoded UI copy and validates translation bindings.
 6. **AST Code Health:** Flags silent empty catch blocks, lingering debuggers, and reckless `any` casts.
 
+#### Choosing checks
+
+All six checks are on by default. Turn off the ones that do not match your project's conventions:
+
+```bash
+repo-intel checks                       # show what is on
+repo-intel checks disable emoji theme
+repo-intel checks enable emoji
+```
+
+The choice is saved in `repo-intelligence.config.json` (`{ "checks": { "emoji": false } }`), so it can be committed and shared. `REPO_INTELLIGENCE_SKIP_CHECKS=tsc,i18n` skips checks for a single run. Check names: `tsc`, `impact`, `theme`, `emoji`, `i18n`, `health`. Skipped checks are listed as such in the report. The explicit `blast tsc` and `blast impact` commands always run.
+
 Additional commands: `changed` (staged/unstaged git diff), `tsc`, `impact <path>`, `full` (whole-project summary).
 
 ### 3. `health` (`code_health`) — Zero-Dependency AST Code Health & Anti-Pattern Linter
