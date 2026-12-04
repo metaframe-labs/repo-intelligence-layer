@@ -31,7 +31,7 @@ test('a failing provider is skipped after three requests and retried on the next
   const run = await project.cli(['watch', '--once'], fake.env);
   assert.equal(fake.calls, 3);
   assert.equal(Object.keys(project.nodes()).length, 6, 'the structure is still indexed');
-  assert.match(run.output, /6 file\(s\) still lack a summary/);
+  assert.match(run.output, /6 file\(s\) are still waiting for a summary/);
 
   fake.mode = 'ok';
   await project.cli(['watch', '--once'], fake.env);
@@ -111,4 +111,28 @@ test('concurrency defaults by provider and rejects invalid values', async (t) =>
   const run = await createProject(t, sources(1)).cli(['watch', '--once', '--concurrency', '0']);
   assert.equal(run.code, 1);
   assert.match(run.output, /Concurrency must be/);
+});
+
+test('--reindex regenerates summaries, keeping the old ones until new ones arrive', async (t) => {
+  const fake = await startFakeOllama(t);
+  const project = createProject(t, { ...sources(4), 'src/short.ts': 'export * from "./m0";' });
+  await project.cli(['watch', '--once'], fake.env);
+
+  fake.calls = 0;
+  await project.cli(['watch', '--once', '--reindex', '--no-llm'], fake.env);
+  await project.cli(['watch', '--once'], fake.env);
+  assert.equal(fake.calls, 0, 'a structure-only reindex does not queue summaries');
+
+  fake.mode = 'down';
+  await project.cli(['watch', '--once', '--reindex'], fake.env);
+  assert.equal(summarized(project), 4, 'a failed run erases nothing');
+
+  fake.mode = 'ok';
+  fake.calls = 0;
+  await project.cli(['watch', '--once'], fake.env);
+  assert.equal(fake.calls, 4, 'the next run resumes; the short file needs no summary');
+
+  fake.calls = 0;
+  await project.cli(['watch', '--once'], fake.env);
+  assert.equal(fake.calls, 0);
 });

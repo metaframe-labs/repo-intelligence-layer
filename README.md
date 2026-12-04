@@ -213,6 +213,7 @@ Auto-detects `translations/*.json`, `src/i18n/locales/*.json`, `locales/<lang>/t
 
 ```bash
 repo-intel watch --once --no-llm   # structure only: no model, no API key, no network
+repo-intel watch --once --reindex  # analyze every file again and regenerate all summaries
 repo-intel watch --once     # index new and changed files, then exit (CI, hooks, agents)
 repo-intel watch            # keep indexing as files change
 repo-intel watch --provider lmstudio --model <model-id>
@@ -228,6 +229,7 @@ repo-intel watch --provider lmstudio --model <model-id>
 - Cloud providers (Anthropic, OpenAI, Google Gemini, OpenRouter) process 4 files in parallel; local and OpenAI-compatible servers process 1. Override with `--concurrency <n>` or `REPO_INTELLIGENCE_CONCURRENCY` (1-32). For Ollama, also raise `OLLAMA_NUM_PARALLEL` on the server.
 - Rate limits and temporary overload (HTTP 429, 503, 529) are retried up to three times, honoring `Retry-After`.
 - While summaries are generated, the graph is saved every few seconds.
+- `--reindex` is useful after changing the model or upgrading the package. Old summaries stay in place until new ones arrive, and an interrupted or failed run resumes with the next `watch`. With a cloud provider it makes one billable request per file. Combined with `--no-llm`, only the structure is re-read.
 - Incremental: only new or changed files are re-analyzed (content-hash based).
 - Progress is logged to stderr. No server is started and no port is opened.
 - Everything else in this package works without it — the indexer only feeds the graph-dependent commands.
@@ -294,7 +296,7 @@ repo-intel config set model <model-id>
 
 - API keys are read from the environment only. Base URLs come from flags or the environment. Neither is read from the config file.
 - With a cloud provider, file paths, entity names, and import lists are sent to that service. Raw source code is not sent. Cloud calls may incur costs; the indexer makes one request per new or changed file.
-- Switching the model affects files analyzed from then on. To regenerate every summary, delete `ai-reports/.state.json` and run the indexer again.
+- Switching the model affects files analyzed from then on. To regenerate every summary, run `repo-intel watch --once --reindex`.
 
 ---
 
