@@ -270,3 +270,13 @@ repo-intel config set model <model-id>
 - With a cloud provider, file paths, entity names, and import lists are sent to that service. Raw source code is not sent. Cloud calls may incur costs; the indexer makes one request per new or changed file.
 - Switching the model affects files analyzed from then on. To regenerate every summary, delete `ai-reports/.state.json` and run the indexer again.
 
+---
+
+## Development
+
+```bash
+npm install
+npm test      # Node.js built-in test runner; no model, API key, or network access needed
+```
+
+Tests run automatically before `npm version` and `npm publish`.

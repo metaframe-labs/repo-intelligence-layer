@@ -1,0 +1,92 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createProject } = require('./helpers');
+const { findModuleReferences } = require('../lib/imports');
+
+const index = async (project) => {
+  const run = await project.cli(['watch', '--once', '--no-llm']);
+  assert.equal(run.code, 0, run.output);
+  return run;
+};
+const importers = (project, file) => [...project.nodes()[file].importedBy].sort();
+
+test('module references are read from the AST, not from comments or strings', () => {
+  const source = [
+    'import a from "./a";',
+    'export * from "./b";',
+    'const c = require("./c");',
+    'const d = () => import("./d");',
+    'type E = import("./e").E;',
+    'import f = require("./f");',
+    '// import x from "./comment";',
+    'const text = "import y from \'./string\'";',
+    'const g = (name: string) => import(name);',
+  ].join('\n');
+
+  const references = findModuleReferences('sample.ts', source);
+  assert.deepEqual(references.map((r) => r.spec), ['./a', './b', './c', './d', './e', './f']);
+  assert.deepEqual(references.map((r) => r.line), [1, 2, 3, 4, 5, 6]);
+});
+
+test('dependencies resolve through barrels, aliases, and ".js" specifiers', async (t) => {
+  const project = createProject(t, {
+    'tsconfig.json': '{\n  // comments are allowed\n  "compilerOptions": { "paths": { "@/*": ["./src/*"] } },\n}',
+    'src/core.ts': 'export const core = 1;',
+    'src/barrel.ts': 'export * from "./core";',
+    'src/alias.ts': 'import { core } from "@/core";\nexport const alias = core;',
+    'src/esm.ts': 'import { core } from "./core.js";\nexport const esm = core;',
+    'src/ui/index.ts': 'import { core } from "../barrel";\nexport const ui = core;',
+    'src/app.ts': 'import { ui } from "./ui";\nexport const app = ui;',
+  });
+  await index(project);
+
+  assert.deepEqual(importers(project, 'src/core.ts'), ['src/alias.ts', 'src/barrel.ts', 'src/esm.ts']);
+  assert.deepEqual(importers(project, 'src/ui/index.ts'), ['src/app.ts']);
+
+  const dependents = await project.cli(['kg', 'dependents', 'src/ui/index.ts']);
+  assert.match(dependents.output, /src\/app\.ts:1/);
+});
+
+test('blast impact reports direct and indirect dependents, and unknown files', async (t) => {
+  const project = createProject(t, {
+    'src/core.ts': 'export const core = 1;',
+    'src/middle.ts': 'import { core } from "./core";\nexport const middle = core;',
+    'src/top.ts': 'import { middle } from "./middle";\nexport const top = middle;',
+  });
+  await index(project);
+
+  const impact = await project.cli(['blast', 'impact', 'src/core.ts']);
+  assert.match(impact.output, /1 direct dependents.*\(1 indirect\)/);
+  assert.match(impact.output, /src\/middle\.ts/);
+
+  assert.match((await project.cli(['blast', 'impact', 'src/top.ts'])).output, /No dependents/);
+  assert.match((await project.cli(['blast', 'impact', 'src/missing.ts'])).output, /impact is unknown/);
+});
+
+test('moved, deleted, and emptied files leave the graph', async (t) => {
+  const project = createProject(t, {
+    'src/util.ts': 'export const util = 1;',
+    'src/app.ts': 'import { util } from "./util";\nimport { later } from "./later";\nexport const app = util + later;',
+    'ai-reports/i18n_index.json': '{"keep":true}',
+  });
+  await index(project);
+
+  project.write('src/later.ts', 'export const later = 2;');
+  await index(project);
+  assert.deepEqual(importers(project, 'src/later.ts'), ['src/app.ts'], 'a target created later is linked');
+
+  project.remove('src/util.ts');
+  project.write('src/util/index.ts', 'export const util = 1;');
+  await index(project);
+  assert.equal(project.nodes()['src/util.ts'], undefined);
+  assert.deepEqual(importers(project, 'src/util/index.ts'), ['src/app.ts'], 'an unchanged importer follows the move');
+
+  // Sidecars are cleaned up even when the state file was deleted.
+  project.remove('ai-reports/.state.json');
+  project.remove('src/util');
+  project.write('src/later.ts', '');
+  await index(project);
+  assert.deepEqual(Object.keys(project.nodes()), ['src/app.ts']);
+  assert.equal(project.exists('ai-reports/src/util'), false);
+  assert.equal(project.exists('ai-reports/i18n_index.json'), true, 'other reports are left alone');
+});
