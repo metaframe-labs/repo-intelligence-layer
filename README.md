@@ -59,6 +59,22 @@ repo-intel mcp         # start the MCP server over stdio
 
 ---
 
+## Agent Instructions
+
+Make agents consult the repository intelligence tools first. Run once in the project root:
+
+```bash
+npx -y --package=@metaframelabs/repo-intelligence repo-intel init
+```
+
+- Adds a usage section to `CLAUDE.md` and/or `AGENTS.md`, whichever exist. If neither does, `CLAUDE.md` is created. Use `--file <path>` to choose another file.
+- Adds `ai-reports/` to `.gitignore`.
+- Safe to re-run: only the text between the `repo-intel` markers is replaced.
+
+The MCP server also sends the same guidance to clients that support server instructions. Instructions steer an agent but do not enforce anything; use hooks or CI when a check must always run.
+
+---
+
 ## Architecture & Subsystems
 
 ```

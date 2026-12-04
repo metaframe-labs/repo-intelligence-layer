@@ -16,6 +16,7 @@ const {
 const { version } = require('./package.json');
 const { TOOLS: TOOL_DEFS } = require('./lib/tools');
 const { runScript, resolveTargetRepo } = require('./lib/run-script');
+const { AGENT_GUIDANCE } = require('./lib/guidance');
 
 const TARGET_REPO = resolveTargetRepo();
 
@@ -46,7 +47,7 @@ const TOOLS = TOOL_DEFS.map(toMcpTool);
 
 const server = new Server(
   { name: '@metaframelabs/repo-intelligence', version },
-  { capabilities: { tools: {} } }
+  { capabilities: { tools: {} }, instructions: AGENT_GUIDANCE }
 );
 
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
