@@ -1,60 +1,53 @@
 /**
  * theme-audit.js — Design Token & Theme Enforcer
  *
- * Projedeki .ts/.tsx dosyalarını tarayarak tema ihlallerini tespit eder:
- *   - Hardcoded Tailwind renk class'ları (text-purple-500, bg-emerald-400 vb.)
- *   - Hardcoded hex renk string'leri (#a855f7, #10b981 vb.) StyleSheet içinde
- *   - Token olarak kullanılması gereken ama hardcoded yazılmış rgba/rgb değerleri
+ * Scans the project's .ts/.tsx files to detect theme violations:
+ *   - Hardcoded Tailwind color classes (text-purple-500, bg-emerald-400, etc.)
+ *   - Hardcoded hex color strings (#a855f7, #10b981, etc.) inside a StyleSheet
+ *   - rgba/rgb values that should be a token but are hardcoded instead
  *
- * Komutlar:
- *   node scripts/theme-audit.js              → Tüm proje tarama (tam rapor)
- *   node scripts/theme-audit.js scan         → Tüm proje tarama (tam rapor)
- *   node scripts/theme-audit.js file <path>  → Tek dosya denetimi
- *   node scripts/theme-audit.js summary      → Sadece özet (dosya bazlı sayım)
- *   node scripts/theme-audit.js worst        → En fazla ihlal olan ilk 10 dosya
+ * Commands:
+ *   node scripts/theme-audit.js              → full project scan (full report)
+ *   node scripts/theme-audit.js scan         → full project scan (full report)
+ *   node scripts/theme-audit.js file <path>  → audit a single file
+ *   node scripts/theme-audit.js summary      → summary only (per-file count)
+ *   node scripts/theme-audit.js worst        → the 10 files with the most violations
  */
 
 const fs = require('fs');
 const path = require('path');
+const detect = require('../lib/detect');
 
 const REPO_ROOT = process.cwd();
-const SRC_DIRS = [
-  path.join(REPO_ROOT, 'app'),
-  path.join(REPO_ROOT, 'components'),
-  path.join(REPO_ROOT, 'context'),
-  path.join(REPO_ROOT, 'services'),
-  path.join(REPO_ROOT, 'utils'),
-  path.join(REPO_ROOT, 'store'),
-  path.join(REPO_ROOT, 'hooks'),
-  path.join(REPO_ROOT, 'src'),
-  path.join(REPO_ROOT, 'cms', 'src'),
-];
+// Instead of a fixed directory list: the target project's actual structure is
+// auto-discovered (zero-config — it can differ across React Native/Expo/TS projects).
+const SRC_DIRS = detect.discoverSourceDirs(REPO_ROOT);
 
-// ─── İhlal Kuralları ────────────────────────────────────────────────────────
+// ─── Violation Rules ──────────────────────────────────────────────────────────
 
-// 1) Hardcoded Tailwind renk class'ları (CMS/Web için geçerli)
-//    Kural: Bunların yerine var(--theme-accent) tabanlı custom class'lar kullanılmalı.
+// 1) Hardcoded Tailwind color classes (relevant for CMS/Web code)
+//    Rule: use var(--theme-accent)-based custom classes instead.
 const TAILWIND_COLOR_PATTERN = /\b(text|bg|border|ring|fill|stroke|shadow|from|to|via|outline|decoration|caret|divide|placeholder|accent)-(purple|violet|fuchsia|pink|rose|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|slate|gray|zinc|neutral|stone)\s*-\s*(50|100|200|300|400|500|600|700|800|900|950)\b/g;
 
-// 2) Hardcoded hex renk string'leri (her iki platform için)
-//    Beyaz (#fff, #ffffff), siyah (#000, #000000) ve tam şeffaf (transparent) kabul edilir.
+// 2) Hardcoded hex color strings (both platforms)
+//    White (#fff, #ffffff), black (#000, #000000), and fully transparent are allowed.
 const HEX_COLOR_PATTERN = /#([0-9a-fA-F]{3,8})\b/g;
 const ALLOWED_HEX = new Set([
   '#fff', '#ffffff', '#FFF', '#FFFFFF',
   '#000', '#000000', '#000000',
   '#transparent',
 ]);
-// Tema dosyalarındaki hex'ler (tanım yerleri) ihlal sayılmaz
+// Hex values inside theme-definition files (where tokens are defined) don't count as violations
 const THEME_DEFINITION_FILES = [
   'src/theme/theme.ts',
   'src/theme/ThemeProvider.tsx',
   'cms/src/lib/theme.ts',
 ];
 
-// 3) Hardcoded rgba/rgb renk değerleri (arka plan, glow vs.)
+// 3) Hardcoded rgba/rgb color values (backgrounds, glows, etc.)
 const RGB_COLOR_PATTERN = /\brgba?\s*\(\s*[\d.,\s]+\)/g;
 
-// ─── Yardımcı Fonksiyonlar ───────────────────────────────────────────────────
+// ─── Helper Functions ─────────────────────────────────────────────────────────
 
 function getSourceFiles(dir, fileList = []) {
   if (!fs.existsSync(dir)) return fileList;
@@ -62,7 +55,7 @@ function getSourceFiles(dir, fileList = []) {
   for (const entry of entries) {
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (['node_modules', '.expo', '.next', 'dist', 'build', 'ai-reports'].includes(entry.name)) continue;
+      if (detect.EXCLUDED_DIRS.has(entry.name)) continue;
       getSourceFiles(fullPath, fileList);
     } else if (/\.(tsx?|jsx?)$/.test(entry.name)) {
       fileList.push(fullPath);
@@ -91,11 +84,11 @@ function auditFile(absPath) {
   lines.forEach((line, idx) => {
     const lineNo = idx + 1;
 
-    // Yorum satırlarını atla
+    // Skip comment lines
     const trimmed = line.trim();
     if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return;
 
-    // ── Kural 1: Tailwind hardcoded renk class'ları ──
+    // ── Rule 1: Hardcoded Tailwind color classes ──
     const twMatches = [...line.matchAll(TAILWIND_COLOR_PATTERN)];
     for (const m of twMatches) {
       violations.push({
@@ -105,17 +98,17 @@ function auditFile(absPath) {
         severity: 'ERROR',
         match: m[0].trim(),
         lineContent: trimmed,
-        fix: `var(--theme-accent) veya var(--theme-accent-bg) kullan`,
+        fix: `use var(--theme-accent) or var(--theme-accent-bg) instead`,
       });
     }
 
-    // ── Kural 2: Hardcoded hex renk string'leri ──
+    // ── Rule 2: Hardcoded hex color strings ──
     if (!isThemeDef) {
       const hexMatches = [...line.matchAll(HEX_COLOR_PATTERN)];
       for (const m of hexMatches) {
         const hex = m[0].toLowerCase();
         if (ALLOWED_HEX.has(hex) || ALLOWED_HEX.has(m[0])) continue;
-        // Sadece stil bağlamında geçenleri yakala (StyleSheet, style=, color:, backgroundColor:)
+        // Only flag matches that occur in a style context (StyleSheet, style=, color:, backgroundColor:)
         const isStyleContext = /style|color|Color|background|Background|tint|Tint|fill|stroke|shadow|Shadow|gradient|Gradient|border|Border/.test(line);
         if (!isStyleContext) continue;
         violations.push({
@@ -125,12 +118,12 @@ function auditFile(absPath) {
           severity: 'WARNING',
           match: m[0],
           lineContent: trimmed,
-          fix: `theme.colors.accent / theme.colors.text veya CSS token kullan`,
+          fix: `use theme.colors.accent / theme.colors.text or a CSS token instead`,
         });
       }
     }
 
-    // ── Kural 3: Hardcoded rgba/rgb değerleri (stil bağlamı) ──
+    // ── Rule 3: Hardcoded rgba/rgb values (style context) ──
     if (!isThemeDef) {
       const rgbMatches = [...line.matchAll(RGB_COLOR_PATTERN)];
       for (const m of rgbMatches) {
@@ -143,7 +136,7 @@ function auditFile(absPath) {
           severity: 'WARNING',
           match: m[0],
           lineContent: trimmed,
-          fix: `theme.colors.* veya var(--theme-accent-glow) / var(--theme-accent-bg) kullan`,
+          fix: `use theme.colors.* or var(--theme-accent-glow) / var(--theme-accent-bg) instead`,
         });
       }
     }
@@ -152,19 +145,19 @@ function auditFile(absPath) {
   return violations;
 }
 
-// ─── Çıktı Formatlama ────────────────────────────────────────────────────────
+// ─── Output Formatting ───────────────────────────────────────────────────────
 
 const SEVERITY_ICON = { ERROR: '\x1b[31m✖ ERROR\x1b[0m', WARNING: '\x1b[33m⚠ WARN \x1b[0m' };
 const RULE_LABEL = {
-  TAILWIND_HARDCODED_COLOR: 'Tailwind Hardcoded Renk',
-  HARDCODED_HEX_COLOR: 'Hardcoded Hex Renk',
+  TAILWIND_HARDCODED_COLOR: 'Hardcoded Tailwind Color',
+  HARDCODED_HEX_COLOR: 'Hardcoded Hex Color',
   HARDCODED_RGB_COLOR: 'Hardcoded RGB/RGBA',
 };
 
 function printViolations(violations, fileLabel) {
   if (violations.length === 0) {
-    console.log(`\x1b[32m✔ Temiz — tema ihlali bulunamadı.\x1b[0m`);
-    if (fileLabel) console.log(`   Dosya: ${fileLabel}`);
+    console.log(`\x1b[32m✔ Clean — no theme violations found.\x1b[0m`);
+    if (fileLabel) console.log(`   File: ${fileLabel}`);
     return;
   }
 
@@ -176,20 +169,20 @@ function printViolations(violations, fileLabel) {
   let errorCount = 0, warnCount = 0;
 
   for (const [file, viols] of Object.entries(byFile)) {
-    console.log(`\n\x1b[1m${file}\x1b[0m  (${viols.length} ihlal)`);
+    console.log(`\n\x1b[1m${file}\x1b[0m  (${viols.length} violations)`);
     console.log('─'.repeat(60));
     for (const v of viols) {
-      console.log(`  ${SEVERITY_ICON[v.severity]}  satır ${String(v.line).padEnd(5)}  \x1b[36m${RULE_LABEL[v.rule]}\x1b[0m`);
+      console.log(`  ${SEVERITY_ICON[v.severity]}  line ${String(v.line).padEnd(5)}  \x1b[36m${RULE_LABEL[v.rule]}\x1b[0m`);
       console.log(`             \x1b[90m${v.lineContent.slice(0, 90)}\x1b[0m`);
-      console.log(`             Eşleşme: \x1b[33m${v.match}\x1b[0m`);
-      console.log(`             Düzeltme: ${v.fix}`);
+      console.log(`             Match: \x1b[33m${v.match}\x1b[0m`);
+      console.log(`             Fix: ${v.fix}`);
       if (v.severity === 'ERROR') errorCount++;
       else warnCount++;
     }
   }
 
   console.log('\n' + '═'.repeat(60));
-  console.log(`  Toplam: \x1b[31m${errorCount} ERROR\x1b[0m  \x1b[33m${warnCount} WARNING\x1b[0m  (${violations.length} ihlal, ${Object.keys(byFile).length} dosya)`);
+  console.log(`  Total: \x1b[31m${errorCount} ERROR\x1b[0m  \x1b[33m${warnCount} WARNING\x1b[0m  (${violations.length} violations, ${Object.keys(byFile).length} files)`);
   console.log('═'.repeat(60));
 }
 
@@ -204,12 +197,12 @@ function printSummary(allViolations) {
   const sorted = Object.entries(byFile).sort((a, b) => b[1].total - a[1].total);
 
   if (sorted.length === 0) {
-    console.log('\x1b[32m✔ Proje temiz — hiç tema ihlali yok!\x1b[0m');
+    console.log('\x1b[32m✔ Project is clean — no theme violations!\x1b[0m');
     return;
   }
 
-  console.log(`\n\x1b[1m📋 TEMA DENETİM ÖZETİ\x1b[0m — ${sorted.length} dosyada ihlal\n`);
-  console.log('  Dosya'.padEnd(60) + 'ERROR  WARN   TOPLAM');
+  console.log(`\n\x1b[1m📋 THEME AUDIT SUMMARY\x1b[0m — violations in ${sorted.length} files\n`);
+  console.log('  File'.padEnd(60) + 'ERROR  WARN   TOTAL');
   console.log('─'.repeat(80));
   for (const [file, counts] of sorted) {
     const fileShort = file.length > 55 ? '...' + file.slice(-52) : file;
@@ -220,7 +213,7 @@ function printSummary(allViolations) {
   const totalErr = allViolations.filter(v => v.severity === 'ERROR').length;
   const totalWarn = allViolations.filter(v => v.severity === 'WARNING').length;
   console.log('─'.repeat(80));
-  console.log(`  ${'TOPLAM'.padEnd(58)}\x1b[31m${String(totalErr).padEnd(7)}\x1b[0m\x1b[33m${String(totalWarn).padEnd(7)}\x1b[0m${allViolations.length}`);
+  console.log(`  ${'TOTAL'.padEnd(58)}\x1b[31m${String(totalErr).padEnd(7)}\x1b[0m\x1b[33m${String(totalWarn).padEnd(7)}\x1b[0m${allViolations.length}`);
 }
 
 // ─── CLI Entry Point ─────────────────────────────────────────────────────────
@@ -231,28 +224,28 @@ if (require.main === module) {
 
   if (command === 'help' || command === '--help' || command === '-h') {
     console.log(`
-📋 theme-audit.js — Tema Token & Hardcoded Renk Denetçisi
+📋 theme-audit.js — Theme Token & Hardcoded Color Auditor
 
-Kullanım:
-  node .agents/repo-intelligence-layer/scripts/theme-audit.js [komut] [argüman]
+Usage:
+  node .agents/repo-intelligence-layer/scripts/theme-audit.js [command] [argument]
 
-Komutlar:
-  summary          Tüm projede dosya bazlı ihlal özeti tablosu
-  worst            En fazla tema ihlali bulunan ilk 10 dosya
-  file <dosya>     Tek bir dosyayı detaylı denetle (satır numaraları ve öneriler)
-  scan             Tüm projeyi detaylı tara (varsayılan)
-  help, -h         Bu yardım metnini gösterir
+Commands:
+  summary          Project-wide, per-file violation summary table
+  worst            The 10 files with the most theme violations
+  file <file>      Audit a single file in detail (line numbers and suggested fixes)
+  scan             Full project scan, in detail (default)
+  help, -h         Show this help text
 `);
     process.exit(0);
   } else if (command === 'file') {
     const targetRel = args[1];
     if (!targetRel) {
-      console.error('Kullanım: node scripts/theme-audit.js file <dosya_yolu>');
+      console.error('Usage: node scripts/theme-audit.js file <file_path>');
       process.exit(1);
     }
     const absPath = path.resolve(REPO_ROOT, targetRel);
     if (!fs.existsSync(absPath)) {
-      console.error(`Dosya bulunamadı: ${absPath}`);
+      console.error(`File not found: ${absPath}`);
       process.exit(1);
     }
     const violations = auditFile(absPath);
@@ -278,22 +271,22 @@ Komutlar:
       .slice(0, 10);
 
     if (worst10.length === 0) {
-      console.log('\x1b[32m✔ Proje temiz — hiç tema ihlali yok!\x1b[0m');
+      console.log('\x1b[32m✔ Project is clean — no theme violations!\x1b[0m');
     } else {
-      console.log('\n\x1b[1m🔥 EN FAZLA İHLAL OLAN 10 DOSYA\x1b[0m\n');
+      console.log('\n\x1b[1m🔥 TOP 10 FILES BY VIOLATIONS\x1b[0m\n');
       worst10.forEach(([file, viols], i) => {
         const errors = viols.filter(v => v.severity === 'ERROR').length;
         const warns = viols.filter(v => v.severity === 'WARNING').length;
         console.log(`  ${String(i + 1).padStart(2)}. ${file}`);
-        console.log(`      \x1b[31m${errors} ERROR\x1b[0m  \x1b[33m${warns} WARNING\x1b[0m  (toplam: ${viols.length})`);
+        console.log(`      \x1b[31m${errors} ERROR\x1b[0m  \x1b[33m${warns} WARNING\x1b[0m  (total: ${viols.length})`);
       });
     }
 
   } else {
-    // scan (varsayilan)
+    // scan (default)
     let allFiles = [];
     for (const dir of SRC_DIRS) allFiles = allFiles.concat(getSourceFiles(dir));
-    console.log(`\n🔍 ${allFiles.length} dosya taranıyor...`);
+    console.log(`\n🔍 Scanning ${allFiles.length} files...`);
     const allViolations = allFiles.flatMap(f => auditFile(f));
     printViolations(allViolations);
   }

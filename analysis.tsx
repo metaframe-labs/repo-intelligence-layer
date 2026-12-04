@@ -3,6 +3,7 @@ import { join, relative, dirname } from "path";
 import { createHash, randomUUID } from "crypto";
 import { execSync } from "child_process";
 import * as ts from "typescript";
+import { discoverAppRoots } from "./lib/detect";
 
 const OLLAMA_URL = "http://localhost:11434/api/generate";
 const MODEL = "gemma4:26b";
@@ -13,23 +14,23 @@ const STATUS_PATH = join(REPORTS_DIR, ".status.json");
 const POLL_INTERVAL_MS = 5000;
 const DASHBOARD_PORT = 5959;
 
-// Sürekli çalışması gereken bir ajan için: beklenmedik bir hata tüm süreci öldürmesin
-process.on("uncaughtException", (err) => console.error("[HATA] Yakalanmamış hata (süreç devam ediyor):", err));
-process.on("unhandledRejection", (err) => console.error("[HATA] Yakalanmamış promise reddi (süreç devam ediyor):", err));
+// This is a long-running agent — an unexpected error shouldn't kill the whole process
+process.on("uncaughtException", (err) => console.error("[ERROR] Uncaught exception (process continues):", err));
+process.on("unhandledRejection", (err) => console.error("[ERROR] Unhandled promise rejection (process continues):", err));
 
 let GIT_COMMIT = "unknown";
 try {
   GIT_COMMIT = execSync("git rev-parse HEAD", { cwd: process.cwd() }).toString().trim();
 } catch (error) {
-  // git repo değil ya da henüz commit yok
+  // not a git repo, or no commit yet
   GIT_COMMIT = "unknown";
 }
 
-// ---------- Dosya tarama ----------
+// ---------- File scanning ----------
 function getCodeFiles(dir: string, fileList: string[] = []) {
   const files = readdirSync(dir);
   for (const file of files) {
-    if (file === "node_modules" || file === ".next" || file === ".git" || file === "ai-reports" || file === ".expo") continue;
+    if (file === "node_modules" || file === ".next" || file === ".git" || file === "ai-reports" || file === ".expo" || file === "coverage" || file === "android" || file === "ios" || file === "dist" || file === "build" || file === ".agents") continue;
 
     const filePath = join(dir, file);
     if (statSync(filePath).isDirectory()) {
@@ -41,7 +42,7 @@ function getCodeFiles(dir: string, fileList: string[] = []) {
   return fileList;
 }
 
-// ---------- Değişen dosya bazlı state ----------
+// ---------- Per-changed-file state ----------
 type FileState = Record<string, { hash: string; lastAnalyzed: number; reportPath: string }>;
 
 function loadState(): FileState {
@@ -61,7 +62,7 @@ function hashContent(content: string) {
   return createHash("md5").update(content).digest("hex");
 }
 
-// ---------- Dashboard durumu (paylaşımlı bellek) ----------
+// ---------- Dashboard status (shared memory) ----------
 type StatusEvent = { time: number; icon: string; message: string };
 
 type Status = {
@@ -91,7 +92,7 @@ const listeners = new Set<(data: string) => void>();
 function broadcast() {
   const payload = `data: ${JSON.stringify(status)}\n\n`;
   for (const send of listeners) send(payload);
-  // debug/geri kalıcılık için diske de yaz
+  // also persist to disk, for debugging/durability
   writeFileSync(STATUS_PATH, JSON.stringify(status, null, 2));
 }
 
@@ -105,24 +106,26 @@ function relPath(file: string) {
   return relative(TARGET_DIR, file).replace(/\\/g, "/");
 }
 
-// ---------- Route: Expo Router dosya-tabanlı rota konvansiyonundan türet (path'ten, kod'dan değil) ----------
-const APP_DIR_PREFIX = "src/app/";
+// ---------- Route: derive the Expo Router file-based route convention (from the path, not the code) ----------
+// Auto-detected app/ roots (zero-config — no hardcoded "src/app/" assumption).
+const APP_DIR_PREFIXES: string[] = discoverAppRoots(TARGET_DIR).map((r) => relPath(r.dir) + "/");
 
 function computeRoute(rel: string): { isRoute: boolean; isLayout: boolean; isDynamic: boolean; route: string | null } {
-  if (!rel.startsWith(APP_DIR_PREFIX)) return { isRoute: false, isLayout: false, isDynamic: false, route: null };
+  const prefix = APP_DIR_PREFIXES.find((p) => rel.startsWith(p));
+  if (!prefix) return { isRoute: false, isLayout: false, isDynamic: false, route: null };
 
-  let segment = rel.slice(APP_DIR_PREFIX.length).replace(/\.tsx?$/, "");
+  let segment = rel.slice(prefix.length).replace(/\.tsx?$/, "");
   const baseName = segment.split("/").pop() || "";
 
   if (baseName.startsWith("_layout")) return { isRoute: false, isLayout: true, isDynamic: false, route: null };
-  if (baseName.startsWith("+")) return { isRoute: false, isLayout: false, isDynamic: false, route: null }; // +not-found vb.
+  if (baseName.startsWith("+")) return { isRoute: false, isLayout: false, isDynamic: false, route: null }; // +not-found, etc.
 
   if (baseName === "index") segment = segment.slice(0, -"index".length).replace(/\/$/, "");
 
   return { isRoute: true, isLayout: false, isDynamic: /\[.+\]/.test(segment), route: "/" + segment };
 }
 
-// ---------- Objective: TypeScript AST tabanlı deterministik analiz (LLM'den değil, parser'dan) ----------
+// ---------- Objective: deterministic TypeScript-AST-based analysis (from the parser, not the LLM) ----------
 type ObjectiveFacts = {
   language: string;
   lines: number;
@@ -148,7 +151,7 @@ function analyzeWithAst(
   let hasJsx = false;
   const entities: EntityFact[] = [];
   const calls = new Set<string>();
-  const renders = new Set<string>(); // JSX'te render edilen component'ler (import değil, kullanım)
+  const renders = new Set<string>(); // components rendered in JSX (usage, not import)
 
   const isComponentName = (name: string) => /^[A-Z]/.test(name);
   const isHookName = (name: string) => /^use[A-Z0-9]/.test(name);
@@ -231,7 +234,7 @@ function safeAnalyzeWithAst(filePath: string, content: string) {
   try {
     return analyzeWithAst(filePath, content);
   } catch (error) {
-    console.error(`⚠️  AST analiz hatası (${relPath(filePath)}), objective/entities boş kalacak:`, error);
+    console.error(`⚠️  AST analysis error (${relPath(filePath)}), objective/entities will be left empty:`, error);
     return {
       objective: {
         language: filePath.endsWith(".tsx") ? "TypeScript (TSX)" : "TypeScript",
@@ -250,13 +253,13 @@ function safeAnalyzeWithAst(filePath: string, content: string) {
   }
 }
 
-// ---------- Extraction: odaklı ikinci çağrı, Ollama'nın gerçek JSON şema zorlamasıyla ----------
-// NOT: format:"json" sadece sözdizimsel geçerliliği garanti eder, alan adlarını değil.
-// Büyük/karmaşık dosyalarda model bambaşka bir JSON şekli uydurabiliyor — bu yüzden tam şema veriyoruz.
-// NOT: entities artık AST'den geliyor (analyzeWithAst). LLM'nin tek görevi purpose — tek serbest-metin
-// alanı, halüsinasyon yüzeyini burada tutmak için kasıtlı olarak minimal.
-// NOT: LLM'ye ham kod DEĞİL, parser'ın çıkardığı gerçekler (entities/imports/sayaçlar) veriliyor.
-// Model artık koddan "yorum" değil, verilen gerçeklerden "özet" çıkarıyor — hem daha hızlı hem daha az halüsinasyon.
+// ---------- Extraction: a focused second call, with Ollama's real JSON schema enforcement ----------
+// NOTE: format:"json" only guarantees syntactic validity, not the field names.
+// On large/complex files the model can hallucinate a completely different JSON shape — hence the full schema.
+// NOTE: entities now come from the AST (analyzeWithAst). The LLM's only job is purpose — a single
+// free-text field, kept deliberately minimal to limit the hallucination surface.
+// NOTE: the LLM is given NOT raw code, but the facts the parser already extracted (entities/imports/counts).
+// The model is now producing a "summary" from given facts rather than a "comment" on the code — faster, and less hallucination.
 const SIDECAR_JSON_SCHEMA = {
   type: "object",
   properties: {
@@ -271,22 +274,22 @@ async function extractSidecarViaLLM(
   dependencies: string[]
 ): Promise<{ purpose?: string } | null> {
   try {
-    const entityNames = facts.entities.map((e) => e.name).slice(0, 20).join(", ") || "yok";
-    const importList = dependencies.slice(0, 15).join(", ") || "yok";
-    const prompt = `Dosya: ${rel}
-Fonksiyon/bileşen sayısı: ${facts.objective.functions}
-Hook sayısı: ${facts.objective.hooks}
+    const entityNames = facts.entities.map((e) => e.name).slice(0, 20).join(", ") || "none";
+    const importList = dependencies.slice(0, 15).join(", ") || "none";
+    const prompt = `File: ${rel}
+Function/component count: ${facts.objective.functions}
+Hook count: ${facts.objective.hooks}
 Entities: ${entityNames}
 Imports: ${importList}
 
-Kurallar:
-- TEK cümle döndür, en fazla 12 kelime.
-- SADECE yukarıdaki entities ve imports bilgisini kullan, başka hiçbir şey uydurma.
-- Asla yeni bir sorumluluk icat etme.
-- Birden fazla sorumluluk varmış gibi görünüyorsa tam olarak şunu döndür: "Çok amaçlı orkestrasyon modülü."
-- TÜRKÇE yaz.
+Rules:
+- Return a SINGLE sentence, at most 12 words.
+- Use ONLY the entities and imports info above — don't invent anything else.
+- Never invent a new responsibility.
+- If it looks like it has more than one responsibility, return exactly: "Multi-purpose orchestration module."
+- Write in English.
 
-purpose alanını doldur.`;
+Fill in the purpose field.`;
 
     const res = await fetch(OLLAMA_URL, {
       method: "POST",
@@ -298,20 +301,20 @@ purpose alanını doldur.`;
     const parsed = JSON.parse(data.response);
     return { purpose: typeof parsed.purpose === "string" ? parsed.purpose : undefined };
   } catch {
-    return null; // Ollama'ya ulaşılamadı ya da beklenmedik yanıt geldi, sidecar'ı atla
+    return null; // couldn't reach Ollama or got an unexpected response — skip the sidecar
   }
 }
 
-// ---------- Derin AI özeti: dashboard'da node'a tıklanınca isteğe bağlı üretilir ----------
-// NOT: Otomatik taramadaki purpose'ın aksine bu istek talep üzerine (kullanıcı tetikler) çalışır
-// ve sonucu sidecar'a yazarak kalıcı hale getirir — bir sonraki knowledge_graph rebuild'inde
-// otomatik olarak grafiğe de yansır.
-// NOT: Bilerek format:JSON-şema KULLANMIYORUZ — grammar-constrained decoding, bu boyuttaki
-// quantized modelde uzun serbest metinlerde tekrar döngüsüne (aynı kelime onlarca kez) yol
-// açtığı gözlemlendi. Düz metin + num_predict tavanı + repeat_penalty çok daha kararlı.
+// ---------- Deep AI summary: generated on demand when a node is clicked in the dashboard ----------
+// NOTE: unlike the automatic scan's purpose, this request runs on demand (triggered by the user)
+// and persists its result into the sidecar — it's automatically reflected in the graph on the next
+// knowledge_graph rebuild.
+// NOTE: we deliberately DO NOT use a format:JSON schema here — grammar-constrained decoding was
+// observed to cause repetition loops (the same word dozens of times) in long free-text output on a
+// quantized model of this size. Plain text + a num_predict cap + repeat_penalty is far more stable.
 function stripRepetitionLoop(text: string): string {
   const trimmed = text.trim();
-  const match = trimmed.match(/([A-Za-zÇĞİıÖŞÜçğıöşü0-9]{2,})\W{0,3}(?:\1\W{0,3}){2,}/i);
+  const match = trimmed.match(/([A-Za-z0-9]{2,})\W{0,3}(?:\1\W{0,3}){2,}/i);
   let result = match && match.index !== undefined ? trimmed.slice(0, match.index).trim() : trimmed;
   if (result.length > 380) {
     const cut = result.slice(0, 380);
@@ -323,26 +326,26 @@ function stripRepetitionLoop(text: string): string {
 
 async function generateDeepSummary(node: any): Promise<string | null> {
   try {
-    const entityList = (node.entities || []).map((e: any) => `${e.name}(${e.type}${e.async ? ",async" : ""})`).join(", ") || "yok";
-    const depsList = (node.graph?.dependencies || []).join(", ") || "yok";
-    const importedByList = (node.importedBy || []).join(", ") || "hiçbiri";
-    const prompt = `Dosya: ${node.file}
-Katman: ${node.objective?.framework ?? "bilinmiyor"}
-Rota: ${node.objective?.route ?? "yok"}
-Satır: ${node.objective?.lines ?? 0}
-Fonksiyon/Hook/Component: ${node.objective?.functions ?? 0}/${node.objective?.hooks ?? 0}/${node.objective?.components ?? 0}
+    const entityList = (node.entities || []).map((e: any) => `${e.name}(${e.type}${e.async ? ",async" : ""})`).join(", ") || "none";
+    const depsList = (node.graph?.dependencies || []).join(", ") || "none";
+    const importedByList = (node.importedBy || []).join(", ") || "none";
+    const prompt = `File: ${node.file}
+Layer: ${node.objective?.framework ?? "unknown"}
+Route: ${node.objective?.route ?? "none"}
+Lines: ${node.objective?.lines ?? 0}
+Function/Hook/Component: ${node.objective?.functions ?? 0}/${node.objective?.hooks ?? 0}/${node.objective?.components ?? 0}
 Entities: ${entityList}
-Bağımlılıklar: ${depsList}
-Bu dosyayı kullanan dosyalar (${(node.importedBy || []).length} adet): ${importedByList}
-Mevcut kısa özet: ${node.semantic?.purpose ?? "yok"}
+Dependencies: ${depsList}
+Files that use this file (${(node.importedBy || []).length}): ${importedByList}
+Existing short summary: ${node.semantic?.purpose ?? "none"}
 
-Kurallar:
-- SADECE yukarıdaki bilgileri kullan, başka hiçbir şey uydurma.
-- Bu sayılar zaten arayüzde ayrı ayrı gösteriliyor — onları tek tek sıralama veya listeleme.
-- Senin işin SADECE yorum: bu dosyanın mimarideki rolü ne, buradaki bir değişikliğin olası sonucu/etkisi ne olur.
-- Tam olarak 2 kısa cümlelik TÜRKÇE bir mimari yorum yaz.
-- Sadece düz metin yaz: başlık, madde işareti, JSON, markdown YOK.
-- Cevabında başka hiçbir açıklama, giriş cümlesi olmasın — direkt yorumla başla.`;
+Rules:
+- Use ONLY the information above — don't invent anything else.
+- These numbers are already shown separately in the UI — don't list or restate them one by one.
+- Your job is ONLY commentary: what is this file's role in the architecture, what's the likely impact of a change here.
+- Write exactly 2 short sentences of architectural commentary, in English.
+- Plain text only: no heading, no bullet point, no JSON, no markdown.
+- No other explanation or lead-in sentence in your answer — start directly with the commentary.`;
 
     const res = await fetch(OLLAMA_URL, {
       method: "POST",
@@ -361,7 +364,7 @@ Kurallar:
     const cleaned = stripRepetitionLoop(data.response);
     return cleaned.length > 0 ? cleaned : null;
   } catch (error) {
-    console.warn("[ÖZET] Deep summary oluşturulamadı:", error);
+    console.warn("[SUMMARY] Could not generate deep summary:", error);
     return null;
   }
 }
@@ -374,8 +377,8 @@ function persistDeepSummary(rel: string, summary: string) {
     data.semantic = { ...data.semantic, deepSummary: summary };
     writeFileSync(sidecarPath, JSON.stringify(data, null, 2));
   } catch (error) {
-    // sidecar bozuksa özet sadece bu istekte döner, diske yazılamaz
-    console.warn("[SIDECAR] Özet diske yazılamadı:", error);
+    // if the sidecar is corrupt, the summary is only returned for this request and can't be persisted
+    console.warn("[SIDECAR] Could not write the summary to disk:", error);
   }
 }
 
@@ -383,30 +386,30 @@ async function handleExplainRequest(url: URL): Promise<Response> {
   const rel = url.searchParams.get("file") || "";
   const refresh = url.searchParams.get("refresh") === "1";
   const graphPath = join(REPORTS_DIR, "knowledge_graph.json");
-  if (!existsSync(graphPath)) return Response.json({ error: "Bilgi grafiği henüz oluşmadı" }, { status: 404 });
+  if (!existsSync(graphPath)) return Response.json({ error: "Knowledge graph does not exist yet" }, { status: 404 });
 
   let graphData: any;
   try {
     graphData = JSON.parse(readFileSync(graphPath, "utf-8"));
   } catch {
-    return Response.json({ error: "Bilgi grafiği okunamadı" }, { status: 500 });
+    return Response.json({ error: "Could not read the knowledge graph" }, { status: 500 });
   }
 
   const node = graphData.nodes?.[rel];
-  if (!node) return Response.json({ error: "Dosya bulunamadı" }, { status: 404 });
+  if (!node) return Response.json({ error: "File not found" }, { status: 404 });
 
   if (!refresh && node.semantic?.deepSummary) {
     return Response.json({ summary: node.semantic.deepSummary, cached: true });
   }
 
   const summary = await generateDeepSummary(node);
-  if (!summary) return Response.json({ error: "Ollama'dan yanıt alınamadı" }, { status: 502 });
+  if (!summary) return Response.json({ error: "No response received from Ollama" }, { status: 502 });
 
   persistDeepSummary(rel, summary);
   return Response.json({ summary, cached: false });
 }
 
-// ---------- Extraction: import/require ifadelerini statik olarak çıkar ----------
+// ---------- Extraction: statically pull out import/require specifiers ----------
 function extractDependencies(content: string): string[] {
   const deps = new Set<string>();
   const importRegex = /import\s+(?:[\w*\s{},]+from\s+)?["']([^"']+)["']/g;
@@ -417,25 +420,58 @@ function extractDependencies(content: string): string[] {
   return [...deps];
 }
 
-// ---------- Yerel import'ları repo içindeki dosyaya çözümle (@/ ve ./ ) ----------
+// ---------- Resolve path aliases (e.g. "@/*") from the target project's own tsconfig.json ----------
+// Zero-config: no hardcoded "@/ -> src/" assumption. Reads compilerOptions.baseUrl/paths from
+// whatever tsconfig.json this project actually has (a common alias is "@/*": ["./*"], which maps
+// to the repo root, not "src/").
+type PathAlias = { prefix: string; targets: string[] };
+
+function loadTsconfigPathAliases(): PathAlias[] {
+  const tsconfigPath = join(TARGET_DIR, "tsconfig.json");
+  if (!existsSync(tsconfigPath)) return [];
+  try {
+    const raw = readFileSync(tsconfigPath, "utf-8").replace(/\/\/.*$/gm, "");
+    const config = JSON.parse(raw);
+    const baseUrl = config.compilerOptions?.baseUrl || ".";
+    const paths = config.compilerOptions?.paths || {};
+    const aliases: PathAlias[] = [];
+    for (const [key, values] of Object.entries(paths)) {
+      if (!key.endsWith("/*") || !Array.isArray(values)) continue;
+      const prefix = key.slice(0, -1); // "@/*" -> "@/"
+      const targets = (values as string[])
+        .filter((v) => v.endsWith("/*"))
+        .map((v) => join(TARGET_DIR, baseUrl, v.slice(0, -1)));
+      if (targets.length) aliases.push({ prefix, targets });
+    }
+    return aliases;
+  } catch {
+    return [];
+  }
+}
+
+const TS_PATH_ALIASES = loadTsconfigPathAliases();
+
+// ---------- Resolve a local import (relative or aliased) to a file inside the repo ----------
 function resolveLocalImport(fromFile: string, spec: string): string | null {
-  let base: string;
+  let bases: string[];
   if (spec.startsWith(".")) {
-    base = join(dirname(fromFile), spec);
-  } else if (spec.startsWith("@/")) {
-    base = join(TARGET_DIR, "src", spec.slice(2));
+    bases = [join(dirname(fromFile), spec)];
   } else {
-    return null; // harici paket, repo grafiğine dahil değil
+    const alias = TS_PATH_ALIASES.find((a) => spec.startsWith(a.prefix));
+    if (!alias) return null; // external package, not part of the repo graph
+    bases = alias.targets.map((t) => join(t, spec.slice(alias.prefix.length)));
   }
 
-  const candidates = [base, `${base}.ts`, `${base}.tsx`, join(base, "index.ts"), join(base, "index.tsx")];
-  for (const c of candidates) {
-    if (existsSync(c) && statSync(c).isFile()) return relPath(c);
+  for (const base of bases) {
+    const candidates = [base, `${base}.ts`, `${base}.tsx`, join(base, "index.ts"), join(base, "index.tsx")];
+    for (const c of candidates) {
+      if (existsSync(c) && statSync(c).isFile()) return relPath(c);
+    }
   }
   return null;
 }
 
-// ---------- Indexing: sidecar'ları birleştirip bilgi grafiğini oluştur ----------
+// ---------- Indexing: merge the sidecars into the knowledge graph ----------
 function getJsonSidecars(dir: string, fileList: string[] = []) {
   const files = readdirSync(dir);
   for (const file of files) {
@@ -462,7 +498,7 @@ function rebuildKnowledgeGraph() {
         nodes[data.file] = { ...data, importedBy: [] as string[] };
       }
     } catch (err) {
-      console.warn(`[SIDECAR] Bozuk dosya atlandı: ${f}`);
+      console.warn(`[SIDECAR] Skipped corrupt file: ${f}`);
     }
   }
 
@@ -482,19 +518,19 @@ function rebuildKnowledgeGraph() {
   );
 }
 
-// ---------- Analiz ----------
+// ---------- Analysis ----------
 async function analyzeFile(file: string, state: FileState) {
   const content = await Bun.file(file).text();
   const rel = relPath(file);
   const isNew = !state[rel];
-  logEvent(isNew ? "📄" : "✏️", `${isNew ? "Yeni dosya tespit edildi" : "Değişiklik tespit edildi"}: ${rel}`);
+  logEvent(isNew ? "📄" : "✏️", `${isNew ? "New file detected" : "Change detected"}: ${rel}`);
 
   if (content.trim().length < 50) {
-    // Çok kısa/boş dosyaları atla ama state'e işle — yoksa her tarama turunda sonsuza kadar "değişti" sanılıp yeniden denenir
+    // Skip very short/empty files, but still record state — otherwise every scan cycle would think they "changed" forever and retry
     state[rel] = { hash: hashContent(content), lastAnalyzed: Date.now(), reportPath: "" };
     saveState(state);
     status.queue = status.queue.filter((f) => f !== rel);
-    logEvent("⏭️", `Atlandı (çok kısa): ${rel}`);
+    logEvent("⏭️", `Skipped (too short): ${rel}`);
     return;
   }
 
@@ -505,16 +541,16 @@ async function analyzeFile(file: string, state: FileState) {
   status.queue = status.queue.filter((f) => f !== rel);
   broadcast();
 
-  console.log(`\n[ANALİZ] İnceleniyor: ${rel}`);
+  console.log(`\n[ANALYZE] Inspecting: ${rel}`);
 
-  let fullReport = "> Hızlı indeksleme modu devrede. Mimari Markdown raporu oluşturulması es geçildi.\n\nSadece yapısal AST analizi ve semantik (JSON) kimlik oluşturuluyor...";
+  let fullReport = "> Fast-indexing mode is on. Generating the architectural Markdown report was skipped.\n\nOnly building the structural AST analysis and the semantic (JSON) identity...";
   status.current!.streamText = fullReport;
   broadcast();
 
   mkdirSync(dirname(reportPath), { recursive: true });
   writeFileSync(reportPath, fullReport);
-  console.log(`\n[RAPOR] Kaydedildi: ${reportPath}`);
-  logEvent("[RAPOR]", `Rapor oluşturuldu: ${rel}`);
+  console.log(`\n[REPORT] Saved: ${reportPath}`);
+  logEvent("[REPORT]", `Report generated: ${rel}`);
 
   const dependencies = extractDependencies(content).map((spec) => resolveLocalImport(file, spec) ?? spec);
   const facts = safeAnalyzeWithAst(file, content);
@@ -524,10 +560,10 @@ async function analyzeFile(file: string, state: FileState) {
     : dependencies.some((d) => d === "react" || d.startsWith("react/"))
       ? "React"
       : "TypeScript";
-  logEvent("[AST]", `AST oluşturuldu: ${rel} (${facts.objective.functions} fonksiyon, ${facts.entities.length} entity)`);
+  logEvent("[AST]", `AST built: ${rel} (${facts.objective.functions} function(s), ${facts.entities.length} entities)`);
 
   const sidecar = await extractSidecarViaLLM(rel, facts, dependencies);
-  logEvent("[SEMANTİK]", `Semantic bilgi çıkarıldı: ${rel}`);
+  logEvent("[SEMANTIC]", `Semantic info extracted: ${rel}`);
 
   const sidecarPath = join(REPORTS_DIR, `${rel}.json`);
   mkdirSync(dirname(sidecarPath), { recursive: true });
@@ -547,7 +583,7 @@ async function analyzeFile(file: string, state: FileState) {
       2
     )
   );
-  if (!sidecar) console.warn(`[UYARI] purpose LLM'den alınamadı: ${rel} (objective/entities parser'dan geldiği için yine de dolu)`);
+  if (!sidecar) console.warn(`[WARNING] Could not get purpose from the LLM: ${rel} (objective/entities are still populated, since they come from the parser)`);
 
   state[rel] = { hash: hashContent(content), lastAnalyzed: Date.now(), reportPath: relPath(reportPath) };
   saveState(state);
@@ -560,16 +596,16 @@ async function analyzeFile(file: string, state: FileState) {
     preview: fullReport.slice(0, 240),
   });
   status.completed = status.completed.slice(0, 30);
-  logEvent("[TAMAM]", `Analiz tamamlandı: ${rel}`);
+  logEvent("[DONE]", `Analysis finished: ${rel}`);
   broadcast();
 }
 
-// ---------- Sürekli döngü: sadece değişen dosyalar ----------
+// ---------- Continuous loop: changed files only ----------
 async function watchLoop() {
   mkdirSync(REPORTS_DIR, { recursive: true });
   const state = loadState();
 
-  console.log("[AJAN] Otonom analiz katmanı başlatıldı. Değişen-dosya bazlı sürekli tarama modunda.");
+  console.log("[AGENT] Autonomous analysis layer started. Running in continuous, changed-file-only scan mode.");
   console.log(`[DASHBOARD] http://localhost:${DASHBOARD_PORT}`);
 
   while (true) {
@@ -590,39 +626,39 @@ async function watchLoop() {
       broadcast();
 
       if (changed.length > 0) {
-        console.log(`\n[TARAMA] ${changed.length} değişen dosya bulundu, analiz ediliyor...`);
+        console.log(`\n[SCAN] Found ${changed.length} changed file(s), analyzing...`);
         for (const file of changed) {
           try {
             await analyzeFile(file, state);
           } catch (error) {
-            console.error(`[HATA] ${relPath(file)} analiz edilirken beklenmedik hata, atlanıyor:`, error);
+            console.error(`[ERROR] Unexpected error analyzing ${relPath(file)}, skipping it:`, error);
             status.current = null;
             broadcast();
           }
-          rebuildKnowledgeGraph(); // her dosyadan sonra artımlı güncelle, tüm turu beklemeden
-          logEvent("[GRAFİK]", `Bilgi grafiği güncellendi: ${relPath(file)}`);
+          rebuildKnowledgeGraph(); // update incrementally after each file, without waiting for the whole cycle
+          logEvent("[GRAPH]", `Knowledge graph updated: ${relPath(file)}`);
         }
-        console.log(`\n[BİLGİ GRAFİĞİ] knowledge_graph.json güncellendi.`);
+        console.log(`\n[KNOWLEDGE GRAPH] knowledge_graph.json updated.`);
       }
 
       status.cycles += 1;
       status.idle = true;
       broadcast();
     } catch (error) {
-      console.error("[HATA] Tarama turunda beklenmedik hata, döngü devam ediyor:", error);
+      console.error("[ERROR] Unexpected error during the scan cycle, loop continues:", error);
     }
 
     await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
   }
 }
 
-// ---------- Canlı dashboard sunucusu ----------
+// ---------- Live dashboard server ----------
 const DASHBOARD_HTML = `<!doctype html>
-<html lang="tr">
+<html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>AI Kod Analiz Ajanı</title>
+<title>AI Code Analysis Agent</title>
 <script src="https://unpkg.com/3d-force-graph"></script>
 <style>
   :root { color-scheme: dark; }
@@ -777,42 +813,42 @@ const DASHBOARD_HTML = `<!doctype html>
 </head>
 <body>
 <header>
-  <h1>AI Kod Analiz Ajanı — gemma4:26b</h1>
+  <h1>AI Code Analysis Agent — gemma4:26b</h1>
   <div style="display:flex; align-items:center; gap:10px;">
-    <div class="badge" id="graphBtn" style="cursor:pointer;">Bağımlılık Grafiği</div>
-    <div class="badge"><span class="dot" id="statusDot"></span><span id="statusText">bağlanıyor...</span></div>
+    <div class="badge" id="graphBtn" style="cursor:pointer;">Dependency Graph</div>
+    <div class="badge"><span class="dot" id="statusDot"></span><span id="statusText">connecting...</span></div>
   </div>
 </header>
 <main>
   <div>
     <div class="stats">
-      <div class="stat"><div class="num" id="statTotal">-</div><div class="label">toplam dosya</div></div>
-      <div class="stat"><div class="num" id="statCycles">-</div><div class="label">tarama turu</div></div>
-      <div class="stat"><div class="num" id="statQueue">-</div><div class="label">kuyrukta</div></div>
+      <div class="stat"><div class="num" id="statTotal">-</div><div class="label">total files</div></div>
+      <div class="stat"><div class="num" id="statCycles">-</div><div class="label">scan cycles</div></div>
+      <div class="stat"><div class="num" id="statQueue">-</div><div class="label">in queue</div></div>
     </div>
     <div class="card" style="margin-bottom:20px;">
-      <h2>şu an inceleniyor</h2>
-      <div class="current-file" id="currentFile">— boşta —</div>
+      <h2>currently inspecting</h2>
+      <div class="current-file" id="currentFile">— idle —</div>
       <div class="stream" id="streamText"></div>
     </div>
     <div class="card">
-      <h2>canlı olay akışı</h2>
-      <div class="event-log" id="eventLog"><div class="empty">henüz olay yok</div></div>
+      <h2>live event stream</h2>
+      <div class="event-log" id="eventLog"><div class="empty">no events yet</div></div>
     </div>
   </div>
   <div>
     <div class="card" style="margin-bottom:20px;">
-      <h2>bilgi grafiğinde ara</h2>
-      <input type="text" id="searchInput" placeholder="örn: question generation, useState, react-native..." />
+      <h2>search the knowledge graph</h2>
+      <input type="text" id="searchInput" placeholder="e.g. question generation, useState, react-native..." />
       <ul id="searchResults"></ul>
     </div>
     <div class="card" style="margin-bottom:20px;">
-      <h2>kuyruk</h2>
-      <div id="queueList"><div class="empty">değişen dosya yok</div></div>
+      <h2>queue</h2>
+      <div id="queueList"><div class="empty">no changed files</div></div>
     </div>
     <div class="card">
-      <h2>tamamlanan raporlar <span style="font-weight:400; color:#4a5262;">(açmak için tıkla)</span></h2>
-      <ul id="completedList"><li class="empty">henüz yok</li></ul>
+      <h2>completed reports <span style="font-weight:400; color:#4a5262;">(click to open)</span></h2>
+      <ul id="completedList"><li class="empty">none yet</li></ul>
     </div>
   </div>
 </main>
@@ -828,14 +864,14 @@ const DASHBOARD_HTML = `<!doctype html>
 <div class="overlay" id="graphOverlay">
   <div class="modal graph-modal">
     <div class="modal-header">
-      <div class="modal-title">Dosya Bağımlılık Grafiği</div>
+      <div class="modal-title">File Dependency Graph</div>
       <button class="modal-close" id="graphClose">✕</button>
     </div>
     <div class="modal-body">
       <div class="graph-toolbar">
         <div class="graph-legend" id="graphLegend"></div>
         <div style="margin-left:auto; display:flex; align-items:center; gap:12px;">
-          <button id="toggle3dBtn" style="background:#141a24; border:1px solid #ffb454; color:#ffb454; padding:4px 12px; border-radius:16px; font-size:11px; font-weight:600; cursor:pointer;">3D Uzay Modu</button>
+          <button id="toggle3dBtn" style="background:#141a24; border:1px solid #ffb454; color:#ffb454; padding:4px 12px; border-radius:16px; font-size:11px; font-weight:600; cursor:pointer;">3D Space Mode</button>
           <div style="font-size:11px; color:#6b7484;" id="graphMeta"></div>
         </div>
       </div>
@@ -844,10 +880,10 @@ const DASHBOARD_HTML = `<!doctype html>
           <svg id="graphSvg"></svg>
           <div id="graph3dContainer" style="position:absolute; inset:0; display:none; width:100%; height:100%;"></div>
           <div class="graph-tooltip" id="graphTooltip"></div>
-          <div class="graph-zoom-hint" id="graphZoomHint">Tekerlek: Yakınlaştır · Sürükle: Gezin / Node Taşı</div>
+          <div class="graph-zoom-hint" id="graphZoomHint">Wheel: zoom · Drag: pan / move node</div>
         </div>
         <div class="graph-detail-panel" id="graphDetailPanel">
-          <div id="gdpEmpty" class="gdp-empty">Detay görmek için bir dosyaya tıkla</div>
+          <div id="gdpEmpty" class="gdp-empty">Click a file to see its details</div>
           <div id="gdpContent" style="display:none;">
             <div class="gdp-file" id="gdpFile"></div>
             <div>
@@ -857,7 +893,7 @@ const DASHBOARD_HTML = `<!doctype html>
             <div class="gdp-route" id="gdpRoute"></div>
             <div class="gdp-risk-formula" id="gdpRiskFormula"></div>
             <div class="gdp-section">
-              <div class="gdp-label">Neden bu risk?</div>
+              <div class="gdp-label">Why this risk?</div>
               <div id="gdpRiskReasons"></div>
             </div>
             <div class="gdp-section">
@@ -870,11 +906,11 @@ const DASHBOARD_HTML = `<!doctype html>
               <div id="gdpEntities"></div>
             </div>
             <div class="gdp-section">
-              <div class="gdp-label">AI Özeti</div>
+              <div class="gdp-label">AI Summary</div>
               <div class="gdp-ai-summary" id="gdpAiSummary"></div>
-              <button class="gdp-ai-btn" id="gdpAiBtn">Derin AI Özeti Oluştur</button>
+              <button class="gdp-ai-btn" id="gdpAiBtn">Generate Deep AI Summary</button>
             </div>
-            <button class="gdp-report-btn" id="gdpOpenReport">Tam Raporu Aç</button>
+            <button class="gdp-report-btn" id="gdpOpenReport">Open Full Report</button>
           </div>
         </div>
       </div>
@@ -925,11 +961,11 @@ const DASHBOARD_HTML = `<!doctype html>
     const el = document.getElementById("searchResults");
     el.innerHTML = matches.length
       ? matches.map(n => \`<li data-path="ai-reports/\${n.file}.md" data-file="\${n.file}">
-          <div class="fname">\${n.file} \${(n.objective && n.objective.route) ? \`<span class="importance-badge">\${n.objective.route}</span>\` : ""} <span class="importance-badge">· \${n.importance || 0} bağımlı</span></div>
-          <div class="fmeta">\${(n.semantic && n.semantic.purpose) || "amaç bilgisi yok"} <span style="color:#4a5262;">· \${(n.objective && n.objective.framework) || ""}</span></div>
+          <div class="fname">\${n.file} \${(n.objective && n.objective.route) ? \`<span class="importance-badge">\${n.objective.route}</span>\` : ""} <span class="importance-badge">· \${n.importance || 0} dependents</span></div>
+          <div class="fmeta">\${(n.semantic && n.semantic.purpose) || "no purpose info"} <span style="color:#4a5262;">· \${(n.objective && n.objective.framework) || ""}</span></div>
           <div class="preview">\${(n.entities || []).map(en => en.name).join(", ")}\${(n.graph && n.graph.renders && n.graph.renders.length) ? " · render: " + n.graph.renders.slice(0, 6).join(", ") : ""}</div>
         </li>\`).join("")
-      : '<li class="empty">sonuç yok</li>';
+      : '<li class="empty">no results</li>';
   }
 
   let searchDebounce;
@@ -966,12 +1002,12 @@ const DASHBOARD_HTML = `<!doctype html>
     const dot = document.getElementById("statusDot");
     const txt = document.getElementById("statusText");
     if (s.current) {
-      dot.classList.add("busy"); txt.textContent = "analiz ediyor";
+      dot.classList.add("busy"); txt.textContent = "analyzing";
     } else {
-      dot.classList.remove("busy"); txt.textContent = s.idle ? "izliyor (boşta)" : "hazırlanıyor";
+      dot.classList.remove("busy"); txt.textContent = s.idle ? "watching (idle)" : "preparing";
     }
 
-    document.getElementById("currentFile").textContent = s.current ? s.current.file : "— boşta —";
+    document.getElementById("currentFile").textContent = s.current ? s.current.file : "— idle —";
     const streamEl = document.getElementById("streamText");
     streamEl.innerHTML = s.current ? \`<div class="md">\${renderMarkdown(s.current.streamText)}</div>\` : "";
     streamEl.scrollTop = streamEl.scrollHeight;
@@ -979,7 +1015,7 @@ const DASHBOARD_HTML = `<!doctype html>
     const q = document.getElementById("queueList");
     q.innerHTML = s.queue.length
       ? s.queue.map(f => \`<div class="queue-item">\${f}</div>\`).join("")
-      : '<div class="empty">değişen dosya yok</div>';
+      : '<div class="empty">no changed files</div>';
 
     const events = s.events || [];
     const eventsSignature = events.length + ":" + (events[0] ? events[0].time : "");
@@ -988,21 +1024,21 @@ const DASHBOARD_HTML = `<!doctype html>
       const eventLog = document.getElementById("eventLog");
       eventLog.innerHTML = events.length
         ? events.map(ev => \`<div class="event-item">
-            <span class="event-time">\${new Date(ev.time).toLocaleTimeString("tr-TR")}</span>
+            <span class="event-time">\${new Date(ev.time).toLocaleTimeString("en-US")}</span>
             <span class="event-icon">\${ev.icon}</span>
             <span class="event-msg">\${escapeHtml(ev.message)}</span>
           </div>\`).join("")
-        : '<div class="empty">henüz olay yok</div>';
+        : '<div class="empty">no events yet</div>';
     }
 
     const list = document.getElementById("completedList");
     list.innerHTML = s.completed.length
       ? s.completed.map(c => \`<li data-path="\${c.reportPath}" data-file="\${c.file}">
           <div class="fname">\${c.file}</div>
-          <div class="fmeta">\${new Date(c.finishedAt).toLocaleTimeString("tr-TR")} · \${c.reportPath}</div>
+          <div class="fmeta">\${new Date(c.finishedAt).toLocaleTimeString("en-US")} · \${c.reportPath}</div>
           <div class="preview md">\${renderMarkdown(c.preview)}…</div>
         </li>\`).join("")
-      : '<li class="empty">henüz yok</li>';
+      : '<li class="empty">none yet</li>';
   };
 
   const overlay = document.getElementById("overlay");
@@ -1016,16 +1052,16 @@ const DASHBOARD_HTML = `<!doctype html>
 
   async function openReport(path, file) {
     modalTitle.textContent = file;
-    modalBody.innerHTML = "<p>Yükleniyor…</p>";
+    modalBody.innerHTML = "<p>Loading…</p>";
     overlay.classList.add("open");
 
     try {
       const res = await fetch("/report?path=" + encodeURIComponent(path));
-      if (!res.ok) throw new Error("Rapor alınamadı");
+      if (!res.ok) throw new Error("Could not fetch the report");
       const data = await res.json();
       modalBody.innerHTML = renderMarkdown(data.content);
     } catch (err) {
-      modalBody.innerHTML = "<p>Rapor yüklenemedi.</p>";
+      modalBody.innerHTML = "<p>Could not load the report.</p>";
     }
   }
 
@@ -1043,24 +1079,27 @@ const DASHBOARD_HTML = `<!doctype html>
   overlay.addEventListener("click", (e) => { if (e.target === overlay) closeModal(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
 
-  // ---------- Bağımlılık grafiği ----------
+  // ---------- Dependency graph ----------
   const CATEGORY_META = {
     ui:       { label: "UI (app + components)", color: "#3987e5" },
     database: { label: "Database", color: "#199e70" },
     hooks:    { label: "Hooks", color: "#c98500" },
     services: { label: "Services (LLM)", color: "#008300" },
     theme:    { label: "Theme & Context", color: "#9085e9" },
-    i18n:     { label: "i18n & Sabitler", color: "#e66767" },
-    root:     { label: "Kök / Araçlar", color: "#d55181" },
+    i18n:     { label: "i18n & Constants", color: "#e66767" },
+    root:     { label: "Root / Tooling", color: "#d55181" },
   };
 
+  // Zero-config: strip a leading "src/" if present, so the same heuristic works
+  // whether a project nests everything under src/ or keeps app/components/etc at the root.
   function categoryOf(file) {
-    if (file.indexOf("src/app/") === 0 || file.indexOf("src/screens/") === 0 || file.indexOf("src/components/") === 0 || file.indexOf("cms/src/components/") === 0) return "ui";
-    if (file.indexOf("src/services/db/") === 0 || file.indexOf("src/services/database/") === 0 || file.indexOf("supabase/") === 0) return "database";
-    if (file.indexOf("src/hooks/") === 0) return "hooks";
-    if (file.indexOf("src/services/") === 0 || file.indexOf("cms/src/lib/") === 0) return "services";
-    if (file.indexOf("src/theme/") === 0 || file.indexOf("src/context/") === 0 || file === "src/context/ThemeContext.tsx") return "theme";
-    if (file.indexOf("src/i18n/") === 0 || file.indexOf("src/constants/") === 0) return "i18n";
+    const f = file.replace(/^src\\//, "").replace(/^src\\//, "");
+    if (/^(app|screens|components)\\//.test(f) || file.indexOf("cms/src/components/") === 0) return "ui";
+    if (f.indexOf("services/db/") === 0 || f.indexOf("services/database/") === 0 || file.indexOf("supabase/") === 0) return "database";
+    if (f.indexOf("hooks/") === 0) return "hooks";
+    if (f.indexOf("services/") === 0 || file.indexOf("cms/src/lib/") === 0) return "services";
+    if (f.indexOf("theme/") === 0 || f.indexOf("context/") === 0 || /(^|\\/)ThemeContext\\.tsx$/.test(f)) return "theme";
+    if (f.indexOf("i18n/") === 0 || f.indexOf("translations/") === 0 || f.indexOf("constants/") === 0) return "i18n";
     return "root";
   }
 
@@ -1069,8 +1108,8 @@ const DASHBOARD_HTML = `<!doctype html>
   const hiddenCategories = new Set();
   const svgNS = "http://www.w3.org/2000/svg";
 
-  // Sürüklemede window'a per-node listener eklemek yerine tek global state kullanıyoruz —
-  // aksi halde overlay her açılışta renderDepGraph tekrar çalışıp eski listener'lar birikirdi.
+  // We use a single global drag state instead of adding a per-node listener to window —
+  // otherwise renderDepGraph would re-run every time the overlay opens and old listeners would pile up.
   let draggedNode = null;
   window.addEventListener("mousemove", (ev) => {
     if (!draggedNode) return;
@@ -1131,15 +1170,15 @@ const DASHBOARD_HTML = `<!doctype html>
   function layoutDepGraph(nodes, edges, width, height) {
     const idIndex = new Map(nodes.map((d, i) => [d.id, i]));
     
-    // Kategori merkez çekim noktaları (Cluster Anchors) - Ekranın farklı bölgelerine dağıt
+    // Category cluster anchors — spread across different regions of the canvas
     const CLUSTER_CENTERS = {
-      ui:       { x: width * 0.28, y: height * 0.32 }, // Sol üst (UI & Ekranlar)
-      services: { x: width * 0.72, y: height * 0.38 }, // Sağ üst (Services & LLM)
-      theme:    { x: width * 0.48, y: height * 0.46 }, // Merkez (Theme & Context omurgası)
-      database: { x: width * 0.68, y: height * 0.76 }, // Sağ alt (Veritabanı & Supabase)
-      hooks:    { x: width * 0.30, y: height * 0.68 }, // Sol alt (Hooks)
-      i18n:     { x: width * 0.50, y: height * 0.82 }, // Alt orta (i18n & Sabitler)
-      root:     { x: width * 0.82, y: height * 0.18 }, // Dış çember (Yardımcı araçlar / Kök)
+      ui:       { x: width * 0.28, y: height * 0.32 }, // Top-left (UI & Screens)
+      services: { x: width * 0.72, y: height * 0.38 }, // Top-right (Services & LLM)
+      theme:    { x: width * 0.48, y: height * 0.46 }, // Center (Theme & Context backbone)
+      database: { x: width * 0.68, y: height * 0.76 }, // Bottom-right (Database & Supabase)
+      hooks:    { x: width * 0.30, y: height * 0.68 }, // Bottom-left (Hooks)
+      i18n:     { x: width * 0.50, y: height * 0.82 }, // Bottom-center (i18n & Constants)
+      root:     { x: width * 0.82, y: height * 0.18 }, // Outer ring (tooling / root)
     };
 
     nodes.forEach((d, i) => {
@@ -1156,22 +1195,22 @@ const DASHBOARD_HTML = `<!doctype html>
       .map((e) => [idIndex.get(e.source), idIndex.get(e.target)])
       .filter((p) => p[0] !== undefined && p[1] !== undefined);
 
-    // Daha ferah, düğümleri birbirinden uzaklaştıran fizik sabitleri
-    const REPULSION = 8500;        // 2800 -> 8500 (Düğümleri ferahça ayır)
-    const LINK_DIST = 160;         // 95 -> 160 (Bağlantı mesafesini aç)
-    const LINK_STRENGTH = 0.035;   // Yumuşak yay gerginliği
-    const CLUSTER_GRAVITY = 0.012; // Kategori kümesine sadakat kuvveti
+    // Roomier physics constants that push nodes further apart from each other
+    const REPULSION = 8500;        // 2800 -> 8500 (spread nodes out generously)
+    const LINK_DIST = 160;         // 95 -> 160 (open up the link distance)
+    const LINK_STRENGTH = 0.035;   // soft spring tension
+    const CLUSTER_GRAVITY = 0.012; // how strongly a node sticks to its category cluster
     const DAMPING = 0.85;
 
     for (let iter = 0; iter < 320; iter++) {
-      // 1. Düğümler arası itme kuvveti
+      // 1. Repulsion force between nodes
       for (let i = 0; i < nodes.length; i++) {
         for (let j = i + 1; j < nodes.length; j++) {
           const dx = nodes[i].x - nodes[j].x;
           const dy = nodes[i].y - nodes[j].y;
           const distSq = dx * dx + dy * dy || 0.1;
           const dist = Math.sqrt(distSq);
-          if (dist > 380) continue; // Uzaktaki düğümleri itmeye çalışma (optimizasyon)
+          if (dist > 380) continue; // don't bother repelling distant nodes (optimization)
           const force = REPULSION / distSq;
           const fx = (dx / dist) * force;
           const fy = (dy / dist) * force;
@@ -1191,7 +1230,7 @@ const DASHBOARD_HTML = `<!doctype html>
         a.vx += fx; a.vy += fy;
         b.vx -= fx; b.vy -= fy;
       }
-      // 3. Kategori Çekim Noktası (Cluster Gravity)
+      // 3. Cluster Gravity (pull toward the category anchor)
       for (const d of nodes) {
         const anchor = CLUSTER_CENTERS[d.category] || { x: width / 2, y: height / 2 };
         d.vx += (anchor.x - d.x) * CLUSTER_GRAVITY;
@@ -1209,8 +1248,8 @@ const DASHBOARD_HTML = `<!doctype html>
     return Math.min(22, 5 + d.importance * 2.2);
   }
 
-  // ---------- Risk skoru: %100 deterministik, parser verisinden hesaplanır — LLM'e sorulmaz ----------
-  // score = dependents*3 + exports*2 + calls + lines/100 (eşikler bu repodaki gerçek dağılıma göre kalibre edildi)
+  // ---------- Risk score: 100% deterministic, computed from parser data — never asked of the LLM ----------
+  // score = dependents*3 + exports*2 + calls + lines/100 (thresholds calibrated against this repo's real distribution)
   function computeRisk(d) {
     const score = d.inCount * 3 + d.exports * 2 + d.callsCount + d.lines / 100;
     return Math.round(score * 10) / 10;
@@ -1225,11 +1264,11 @@ const DASHBOARD_HTML = `<!doctype html>
 
   function riskReasons(d) {
     const reasons = [];
-    if (d.inCount > 0) reasons.push(d.inCount + " dosya tarafından kullanılıyor");
-    if (d.exports > 0) reasons.push(d.exports + " export içeriyor (public API)");
-    if (d.callsCount >= 15) reasons.push("Yüksek karmaşıklık (" + d.callsCount + "+ farklı çağrı)");
-    if (d.lines >= 400) reasons.push("Büyük dosya (" + d.lines + " satır)");
-    if (reasons.length === 0) reasons.push("Düşük etki alanı, izole bir dosya");
+    if (d.inCount > 0) reasons.push("Used by " + d.inCount + " file(s)");
+    if (d.exports > 0) reasons.push("Has " + d.exports + " export(s) (public API)");
+    if (d.callsCount >= 15) reasons.push("High complexity (" + d.callsCount + "+ distinct calls)");
+    if (d.lines >= 400) reasons.push("Large file (" + d.lines + " lines)");
+    if (reasons.length === 0) reasons.push("Low impact, an isolated file");
     return reasons;
   }
 
@@ -1257,7 +1296,7 @@ const DASHBOARD_HTML = `<!doctype html>
       viewportGroup.setAttribute("transform", "translate(" + panX + "," + panY + ") scale(" + zoomLevel + ")");
     }
 
-    // Mouse Tekerleği ile Zoom
+    // Zoom via mouse wheel
     wrap.onwheel = (e) => {
       e.preventDefault();
       const rect = wrap.getBoundingClientRect();
@@ -1271,7 +1310,7 @@ const DASHBOARD_HTML = `<!doctype html>
       updateTransform();
     };
 
-    // Arka Planı Sürükleyerek Pan (Gezinme)
+    // Pan (navigate) by dragging the background
     svg.onmousedown = (e) => {
       if (e.target.tagName === "circle" || e.target.tagName === "text") return;
       isPanning = true;
@@ -1353,10 +1392,10 @@ const DASHBOARD_HTML = `<!doctype html>
         titleDiv.textContent = d.file;
         const meta = document.createElement("div");
         meta.className = "gt-meta";
-        meta.textContent = (d.route ? "rota: " + d.route + " · " : "") + d.lines + " satır · " + d.inCount + " tarafından kullanılıyor · " + d.outCount + " bağımlılık";
+        meta.textContent = (d.route ? "route: " + d.route + " · " : "") + d.lines + " lines · used by " + d.inCount + " · " + d.outCount + " dependencies";
         const purpose = document.createElement("div");
         purpose.style.marginTop = "4px";
-        purpose.textContent = d.purpose || "amaç bilgisi yok";
+        purpose.textContent = d.purpose || "no purpose info";
         tooltip.appendChild(titleDiv);
         tooltip.appendChild(meta);
         tooltip.appendChild(purpose);
@@ -1457,7 +1496,7 @@ const DASHBOARD_HTML = `<!doctype html>
     } else {
       routeEl.style.display = "none";
     }
-    document.getElementById("gdpPurpose").textContent = d.purpose || "amaç bilgisi yok";
+    document.getElementById("gdpPurpose").textContent = d.purpose || "no purpose info";
 
     const stats = [
       { num: d.inCount, label: "Dependents" },
@@ -1508,11 +1547,11 @@ const DASHBOARD_HTML = `<!doctype html>
     aiSummaryEl.textContent = d.deepSummary || "";
     const aiBtn = document.getElementById("gdpAiBtn");
     aiBtn.disabled = false;
-    aiBtn.textContent = d.deepSummary ? "Yeniden Oluştur" : "Derin AI Özeti Oluştur";
+    aiBtn.textContent = d.deepSummary ? "Regenerate" : "Generate Deep AI Summary";
     aiBtn.onclick = async () => {
       aiBtn.disabled = true;
-      aiBtn.textContent = "gemma4:26b düşünüyor...";
-      if (!d.deepSummary) aiSummaryEl.textContent = "İşleniyor...";
+      aiBtn.textContent = "gemma4:26b is thinking...";
+      if (!d.deepSummary) aiSummaryEl.textContent = "Processing...";
       try {
         const refreshParam = d.deepSummary ? "&refresh=1" : "";
         const res = await fetch("/explain?file=" + encodeURIComponent(d.file) + refreshParam);
@@ -1521,13 +1560,13 @@ const DASHBOARD_HTML = `<!doctype html>
           d.deepSummary = data.summary;
           aiSummaryEl.textContent = data.summary;
         } else {
-          aiSummaryEl.textContent = "Özet alınamadı: " + (data.error || "bilinmeyen hata");
+          aiSummaryEl.textContent = "Could not get a summary: " + (data.error || "unknown error");
         }
       } catch (err) {
-        aiSummaryEl.textContent = "İstek başarısız oldu.";
+        aiSummaryEl.textContent = "The request failed.";
       }
       aiBtn.disabled = false;
-      aiBtn.textContent = d.deepSummary ? "Yeniden Oluştur" : "Derin AI Özeti Oluştur";
+      aiBtn.textContent = d.deepSummary ? "Regenerate" : "Generate Deep AI Summary";
     };
 
     document.getElementById("gdpOpenReport").onclick = () => {
@@ -1587,7 +1626,7 @@ const DASHBOARD_HTML = `<!doctype html>
     if (!container) return;
     if (!window.ForceGraph3D) {
       const zoomHint = document.getElementById("graphZoomHint");
-      if (zoomHint) zoomHint.textContent = "3D kütüphanesi yükleniyor...";
+      if (zoomHint) zoomHint.textContent = "Loading the 3D library...";
       setTimeout(init3DGraph, 300);
       return;
     }
@@ -1616,7 +1655,7 @@ const DASHBOARD_HTML = `<!doctype html>
         .backgroundColor("#07090e")
         .graphData(gData)
         .nodeResolution(16)
-        .nodeLabel((n) => \`<div style="background:#10141c; border:1px solid #232b3a; border-radius:8px; padding:10px 12px; font-family:ui-monospace, monospace; font-size:12px; color:#d5dae3; box-shadow:0 8px 24px rgba(0,0,0,0.6); pointer-events:none; max-width:320px;"><div style="color:#ffb454; font-weight:600; margin-bottom:4px; word-break:break-all;">\${escapeHtml(n.name)}</div><div style="color:#8b95a7; font-size:11px;">\${n.raw.route ? "rota: " + escapeHtml(n.raw.route) + " · " : ""}\${n.raw.lines} satır · \${n.raw.inCount} dependents · \${n.raw.outCount} imports</div><div style="color:#b7f5c9; font-size:11px; margin-top:4px;">\${escapeHtml(n.raw.purpose || "amaç bilgisi yok")}</div></div>\`)
+        .nodeLabel((n) => \`<div style="background:#10141c; border:1px solid #232b3a; border-radius:8px; padding:10px 12px; font-family:ui-monospace, monospace; font-size:12px; color:#d5dae3; box-shadow:0 8px 24px rgba(0,0,0,0.6); pointer-events:none; max-width:320px;"><div style="color:#ffb454; font-weight:600; margin-bottom:4px; word-break:break-all;">\${escapeHtml(n.name)}</div><div style="color:#8b95a7; font-size:11px;">\${n.raw.route ? "route: " + escapeHtml(n.raw.route) + " · " : ""}\${n.raw.lines} lines · \${n.raw.inCount} dependents · \${n.raw.outCount} imports</div><div style="color:#b7f5c9; font-size:11px; margin-top:4px;">\${escapeHtml(n.raw.purpose || "no purpose info")}</div></div>\`)
         .nodeVal("val")
         .nodeColor("color")
         .linkColor(() => "rgba(42, 56, 76, 0.45)")
@@ -1660,18 +1699,18 @@ const DASHBOARD_HTML = `<!doctype html>
     if (is3DMode) {
       svgEl.style.display = "none";
       container3d.style.display = "block";
-      toggle3dBtn.textContent = "2D Harita Modu";
+      toggle3dBtn.textContent = "2D Map Mode";
       toggle3dBtn.style.borderColor = "#7dc4ff";
       toggle3dBtn.style.color = "#7dc4ff";
-      zoomHint.textContent = "3D Uzay: Sol Tık: Döndür · Sağ Tık: Kaydır · Tekerlek: Yakınlaş · Düğüme Tıkla: Odaklan";
+      zoomHint.textContent = "3D Space: Left-click: rotate · Right-click: pan · Wheel: zoom · Click a node: focus";
       setTimeout(init3DGraph, 60);
     } else {
       svgEl.style.display = "block";
       container3d.style.display = "none";
-      toggle3dBtn.textContent = "3D Uzay Modu";
+      toggle3dBtn.textContent = "3D Space Mode";
       toggle3dBtn.style.borderColor = "#ffb454";
       toggle3dBtn.style.color = "#ffb454";
-      zoomHint.textContent = "Tekerlek: Yakınlaştır · Sürükle: Gezin / Node Taşı · Düğüme Tıkla: Detay";
+      zoomHint.textContent = "Wheel: zoom · Drag: pan / move node · Click a node: details";
       renderDepGraph();
     }
   });
@@ -1693,7 +1732,7 @@ const DASHBOARD_HTML = `<!doctype html>
     } else {
       renderDepGraph();
     }
-    document.getElementById("graphMeta").textContent = depGraphNodes.length + " dosya · " + depGraphEdges.length + " bağımlılık";
+    document.getElementById("graphMeta").textContent = depGraphNodes.length + " files · " + depGraphEdges.length + " dependencies";
   });
   document.getElementById("graphClose").addEventListener("click", () => graphOverlayEl.classList.remove("open"));
   graphOverlayEl.addEventListener("click", (e) => { if (e.target === graphOverlayEl) graphOverlayEl.classList.remove("open"); });
@@ -1745,7 +1784,7 @@ function startDashboard() {
         const rel = url.searchParams.get("path") || "";
         const fullPath = join(TARGET_DIR, rel);
         if (!fullPath.startsWith(REPORTS_DIR) || !existsSync(fullPath)) {
-          return new Response("Rapor bulunamadı.", { status: 404 });
+          return new Response("Report not found.", { status: 404 });
         }
         return Response.json({ path: rel, content: readFileSync(fullPath, "utf-8") });
       }

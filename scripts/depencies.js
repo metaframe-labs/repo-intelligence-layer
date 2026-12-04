@@ -15,10 +15,11 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const detect = require('../lib/detect');
 
 const REPO_ROOT = process.cwd();
-const GRAPH_PATH = path.join(process.cwd(), 'ai-reports', 'knowledge_graph.json');
-const EMBED_CACHE_PATH = path.join(__dirname, '..', 'ai-reports', 'embeddings_cache.json');
+const GRAPH_PATH = path.join(REPO_ROOT, 'ai-reports', 'knowledge_graph.json');
+const EMBED_CACHE_PATH = path.join(REPO_ROOT, 'ai-reports', 'embeddings_cache.json');
 const OLLAMA_HOST = (process.env.OLLAMA_HOST || 'http://localhost:11434').replace(/\/$/, '');
 const OLLAMA_EMBED_MODEL = process.env.OLLAMA_EMBED_MODEL || 'nomic-embed-text';
 
@@ -31,7 +32,7 @@ function loadGraph() {
 }
 
 function readSourceLines(filePath) {
-  const absPath = path.join(__dirname, '..', filePath);
+  const absPath = path.join(REPO_ROOT, filePath);
   if (!fs.existsSync(absPath)) return null;
   return fs.readFileSync(absPath, 'utf8').split('\n');
 }
@@ -67,52 +68,47 @@ function findImportLines(filePath, targetPath) {
 // duplicate import OR an unrelated same-named file falsely matching. Callers uses an exact word
 // match on an already-specific function name, so multiple hits there are just normal call sites.
 function formatWithLines(filePath, lines, { warnOnMultiple = false } = {}) {
-  if (!lines.length) return `${filePath} (satır bulunamadı)`;
-  const warning = warnOnMultiple && lines.length > 1 ? '  ⚠️ birden fazla eşleşme, kontrol et' : '';
+  if (!lines.length) return `${filePath} (no line found)`;
+  const warning = warnOnMultiple && lines.length > 1 ? '  ⚠️ multiple matches, double-check' : '';
   return `${filePath}:${lines.join(',')}${warning}`;
 }
 
 function formatDate(ms) {
   const d = new Date(ms);
-  return d.toLocaleString('tr-TR', { dateStyle: 'short', timeStyle: 'short' });
+  return d.toLocaleString('en-US', { dateStyle: 'short', timeStyle: 'short' });
 }
 
 function formatAge(ms) {
   const diffMin = Math.floor((Date.now() - ms) / 60000);
-  if (diffMin < 60) return `${diffMin} dk önce`;
-  if (diffMin < 60 * 24) return `${Math.floor(diffMin / 60)} saat önce`;
-  return `${Math.floor(diffMin / 60 / 24)} gün önce`;
+  if (diffMin < 60) return `${diffMin} min ago`;
+  if (diffMin < 60 * 24) return `${Math.floor(diffMin / 60)} hours ago`;
+  return `${Math.floor(diffMin / 60 / 24)} days ago`;
 }
 
 function findStaleFiles(generatedAtMs) {
-  const srcDir = path.join(__dirname, '..', 'src');
   const stale = [];
-  function walk(dir) {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) { walk(full); continue; }
-      if (!/\.(tsx?|jsx?)$/.test(entry.name)) continue;
+  for (const dir of detect.discoverSourceDirs(REPO_ROOT)) {
+    for (const full of detect.walkFiles(dir)) {
       if (fs.statSync(full).mtimeMs > generatedAtMs) {
-        stale.push(path.relative(path.join(__dirname, '..'), full).replace(/\\/g, '/'));
+        stale.push(detect.relPath(REPO_ROOT, full));
       }
     }
   }
-  if (fs.existsSync(srcDir)) walk(srcDir);
   return stale;
 }
 
 function printFreshnessBanner(graph) {
   const generatedAtMs = graph.generatedAt ? new Date(graph.generatedAt).getTime() : null;
   if (!generatedAtMs) {
-    console.log('📅 Grafik tarihi bilinmiyor (generatedAt yok).\n');
+    console.log('📅 Graph date unknown (no generatedAt field).\n');
     return;
   }
-  console.log(`📅 Grafik tarihi: ${formatDate(generatedAtMs)} (${formatAge(generatedAtMs)})`);
+  console.log(`📅 Graph date: ${formatDate(generatedAtMs)} (${formatAge(generatedAtMs)})`);
   const stale = findStaleFiles(generatedAtMs);
   if (stale.length > 0) {
-    const preview = stale.slice(0, 5).join(', ') + (stale.length > 5 ? `, +${stale.length - 5} daha` : '');
-    console.log(`⚠️  Bu tarihten sonra değişmiş ${stale.length} dosya var: ${preview}`);
-    console.log('   Bu dosyalarla ilgili sonuçlar bayat olabilir — analiz aracını yeniden çalıştırmayı düşün.');
+    const preview = stale.slice(0, 5).join(', ') + (stale.length > 5 ? `, +${stale.length - 5} more` : '');
+    console.log(`⚠️  ${stale.length} file(s) have changed since this date: ${preview}`);
+    console.log('   Results touching these files may be stale — consider re-running the analysis tool.');
   }
   console.log('');
 }
@@ -120,8 +116,8 @@ function printFreshnessBanner(graph) {
 function printNode(filePath, node) {
   const importedByCount = (node.importedBy || []).length;
   const route = node.objective && node.objective.route ? ` ${node.objective.route}` : '';
-  console.log(`📄 ${filePath}${route} · ${importedByCount} bağımlı`);
-  const purpose = node.semantic && node.semantic.purpose ? node.semantic.purpose : '(açıklama yok)';
+  console.log(`📄 ${filePath}${route} · ${importedByCount} dependent(s)`);
+  const purpose = node.semantic && node.semantic.purpose ? node.semantic.purpose : '(no description)';
   console.log(`${purpose} · ${node.objective.framework}`);
   const entityNames = (node.entities || []).map(e => e.name).filter(Boolean);
   if (entityNames.length) console.log(entityNames.join(', '));
@@ -141,7 +137,7 @@ function cmdQuery(term) {
     return false;
   });
   if (matches.length === 0) {
-    console.log(`"${term}" için eşleşme bulunamadı.`);
+    console.log(`No match found for "${term}".`);
     return;
   }
   matches
@@ -154,7 +150,7 @@ function cmdFile(filePath) {
   printFreshnessBanner(graph);
   const node = graph.nodes[filePath];
   if (!node) {
-    console.log(`"${filePath}" grafikte bulunamadı. Tam yolu ai-reports/knowledge_graph.json'daki gibi verin (örn. src/app/quiz.tsx).`);
+    console.log(`"${filePath}" not found in the graph. Provide the full path exactly as stored in ai-reports/knowledge_graph.json (e.g. app/quiz.tsx).`);
     return;
   }
   printIdentityCard(filePath, node, graph);
@@ -165,15 +161,15 @@ function cmdDependents(filePath) {
   printFreshnessBanner(graph);
   const node = graph.nodes[filePath];
   if (!node) {
-    console.log(`"${filePath}" grafikte bulunamadı.`);
+    console.log(`"${filePath}" not found in the graph.`);
     return;
   }
   const dependents = node.importedBy || [];
   if (dependents.length === 0) {
-    console.log(`${filePath} dosyasına hiçbir dosya bağımlı değil.`);
+    console.log(`No file depends on ${filePath}.`);
     return;
   }
-  console.log(`${filePath} → ${dependents.length} bağımlı:`);
+  console.log(`${filePath} → ${dependents.length} dependent(s):`);
   dependents.forEach(dep => console.log(`  ${formatWithLines(dep, findImportLines(dep, filePath), { warnOnMultiple: true })}`));
 }
 
@@ -182,15 +178,15 @@ function cmdDeps(filePath) {
   printFreshnessBanner(graph);
   const node = graph.nodes[filePath];
   if (!node) {
-    console.log(`"${filePath}" grafikte bulunamadı.`);
+    console.log(`"${filePath}" not found in the graph.`);
     return;
   }
   const deps = (node.graph && node.graph.dependencies) || [];
   if (deps.length === 0) {
-    console.log(`${filePath} hiçbir şeye bağımlı değil.`);
+    console.log(`${filePath} doesn't depend on anything.`);
     return;
   }
-  console.log(`${filePath} → ${deps.length} bağımlılık:`);
+  console.log(`${filePath} → ${deps.length} dependenc(ies):`);
   deps.forEach(dep => console.log(`  ${formatWithLines(dep, findImportLines(filePath, dep), { warnOnMultiple: true })}`));
 }
 
@@ -208,7 +204,7 @@ function findJsxLines(filePath, componentName) {
 
 // Values of `attrName` on every <componentName .../> tag in filePath (tag body may span lines).
 function extractAttrValues(filePath, componentName, attrName) {
-  const absPath = path.join(__dirname, '..', filePath);
+  const absPath = path.join(REPO_ROOT, filePath);
   if (!fs.existsSync(absPath)) return [];
   const content = fs.readFileSync(absPath, 'utf8');
   const tagRe = new RegExp(`<${componentName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b([\\s\\S]*?)(?:/>|>)`, 'g');
@@ -253,12 +249,12 @@ function riskLevel(fileCount, routeCount) {
   return 'LOW';
 }
 
-// Mutually-exclusive bucket for a node, used for the impact "Sebep" breakdown and the "what breaks" grouping.
+// Mutually-exclusive bucket for a node, used for the impact "Reason" breakdown and the "what breaks" grouping.
 // Order matters — checked top to bottom, first match wins.
 function categorizeNode(filePath, node) {
   const purpose = (node.semantic && node.semantic.purpose) || '';
   const route = node.objective && node.objective.route;
-  const isAiRelated = /\bai\b/i.test(filePath) || /\bai\b/i.test(purpose) || /yapay zeka/i.test(purpose);
+  const isAiRelated = /\bai\b/i.test(filePath) || /\bai\b/i.test(purpose);
 
   if (route) return isAiRelated ? 'AI Screen' : 'UI Screen';
   if (node.objective && node.objective.isLayout) return 'Layout';
@@ -267,7 +263,7 @@ function categorizeNode(filePath, node) {
   if (/[\\/]hooks[\\/]/.test(filePath) || /^use[A-Z]/.test(path.basename(filePath, path.extname(filePath)))) return 'Hook';
   if (/[\\/]components[\\/]/.test(filePath)) return 'Component';
   if (/[\\/]services[\\/]/.test(filePath)) return 'Service';
-  return 'Diğer';
+  return 'Other';
 }
 
 // This app's routes only vary by a handful of known suffixes/plurals — collapsing them into one
@@ -368,7 +364,7 @@ function printIdentityCard(filePath, node, graph) {
   const stableSince = computeStability(filePath);
   const entityNames = (node.entities || []).map(e => e.name).filter(Boolean);
   const entityPreview = entityNames.length > 8
-    ? `${entityNames.slice(0, 8).join(', ')}, +${entityNames.length - 8} daha`
+    ? `${entityNames.slice(0, 8).join(', ')}, +${entityNames.length - 8} more`
     : entityNames.join(', ') || '—';
 
   const rows = [
@@ -408,10 +404,10 @@ function cmdWhere(componentName) {
   printFreshnessBanner(graph);
   const matches = Object.entries(graph.nodes).filter(([, node]) => nodeRenders(node, componentName));
   if (matches.length === 0) {
-    console.log(`"${componentName}" grafiğe göre hiçbir dosyada render edilmiyor.`);
+    console.log(`"${componentName}" is not rendered in any file, according to the graph.`);
     return;
   }
-  console.log(`${componentName} → ${matches.length} dosyada render ediliyor:`);
+  console.log(`${componentName} → rendered in ${matches.length} file(s):`);
   matches.forEach(([filePath]) => console.log(`  ${formatWithLines(filePath, findJsxLines(filePath, componentName))}`));
 }
 
@@ -422,7 +418,7 @@ function cmdStyle(componentName) {
     .filter(([, node]) => nodeRenders(node, componentName))
     .map(([filePath]) => filePath);
   if (files.length === 0) {
-    console.log(`"${componentName}" grafiğe göre hiçbir dosyada render edilmiyor.`);
+    console.log(`"${componentName}" is not rendered in any file, according to the graph.`);
     return;
   }
   const tally = {};
@@ -431,10 +427,10 @@ function cmdStyle(componentName) {
   }));
   const ranked = Object.entries(tally).sort((a, b) => b[1] - a[1]);
   if (ranked.length === 0) {
-    console.log(`${componentName} ${files.length} dosyada render ediliyor ama "name" prop'u bulunamadı (best-effort regex, JSX'in şekline göre kaçabilir).`);
+    console.log(`${componentName} is rendered in ${files.length} file(s) but no "name" prop was found (best-effort regex, may miss some JSX shapes).`);
     return;
   }
-  console.log(`${componentName} → en çok kullanılan "name" değerleri:`);
+  console.log(`${componentName} → most-used "name" values:`);
   ranked.forEach(([value, count]) => console.log(`  ${value}  (${count})`));
 }
 
@@ -442,13 +438,13 @@ function cmdImpact(filePath) {
   const graph = loadGraph();
   printFreshnessBanner(graph);
   if (!graph.nodes[filePath]) {
-    console.log(`"${filePath}" grafikte bulunamadı.`);
+    console.log(`"${filePath}" not found in the graph.`);
     return;
   }
   const affected = transitiveDependents(graph, filePath);
   const routes = [...affected].filter(p => graph.nodes[p] && graph.nodes[p].objective && graph.nodes[p].objective.route);
   const risk = riskLevel(affected.size, routes.length);
-  console.log(`${filePath} → ${affected.size} dosya etkileniyor.`);
+  console.log(`${filePath} → ${affected.size} file(s) affected.`);
   console.log(`Risk: ${risk}`);
 
   const tally = {};
@@ -458,8 +454,8 @@ function cmdImpact(filePath) {
   });
   const ranked = Object.entries(tally).sort((a, b) => b[1] - a[1]);
   if (ranked.length > 0) {
-    console.log('\nSebep:');
-    console.log(`  ${affected.size} dependent`);
+    console.log('\nBreakdown:');
+    console.log(`  ${affected.size} dependent(s)`);
     ranked.forEach(([cat, count]) => console.log(`  ${count} ${cat}`));
   }
 
@@ -469,7 +465,7 @@ function cmdImpact(filePath) {
       .sort((a, b) => (graph.nodes[b].importedBy || []).length - (graph.nodes[a].importedBy || []).length)
       .forEach(p => {
         const route = graph.nodes[p].objective && graph.nodes[p].objective.route;
-        console.log(`  ${p}${route ? `  (ekran: ${route})` : ''}`);
+        console.log(`  ${p}${route ? `  (screen: ${route})` : ''}`);
       });
   }
 }
@@ -478,7 +474,7 @@ function cmdChange(filePath) {
   const graph = loadGraph();
   printFreshnessBanner(graph);
   if (!graph.nodes[filePath]) {
-    console.log(`"${filePath}" grafikte bulunamadı.`);
+    console.log(`"${filePath}" not found in the graph.`);
     return;
   }
   const affected = transitiveDependents(graph, filePath);
@@ -486,11 +482,11 @@ function cmdChange(filePath) {
     .filter(p => graph.nodes[p].objective && graph.nodes[p].objective.route)
     .map(p => graph.nodes[p].objective.route);
   if (routes.length === 0) {
-    console.log(`${filePath} değişirse mevcut grafiğe göre doğrudan/dolaylı etkilenen bir ekran yok.`);
+    console.log(`If ${filePath} changes, no screen is directly or indirectly affected according to the current graph.`);
     return;
   }
   const groups = [...new Set(routes.map(friendlyScreenName))];
-  console.log(`Neler bozulur? (${filePath})`);
+  console.log(`What breaks? (${filePath})`);
   groups.forEach(g => console.log(`  ✓ ${g}`));
 }
 
@@ -499,7 +495,7 @@ function nodeSimilarityText(filePath, node) {
   const entities = (node.entities || []).map(e => e.name).filter(Boolean).join(', ');
   const renders = ((node.graph && node.graph.renders) || []).join(', ');
   const deps = ((node.graph && node.graph.dependencies) || []).join(', ');
-  return `Dosya: ${filePath}\nAmaç: ${purpose}\nEntity: ${entities}\nRender: ${renders}\nBağımlılık: ${deps}`;
+  return `File: ${filePath}\nPurpose: ${purpose}\nEntities: ${entities}\nRenders: ${renders}\nDependencies: ${deps}`;
 }
 
 function loadEmbedCache() {
@@ -523,7 +519,7 @@ async function fetchOllamaEmbedding(text) {
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
-  if (!data.embedding) throw new Error(data.error || 'boş embedding döndü');
+  if (!data.embedding) throw new Error(data.error || 'empty embedding returned');
   return data.embedding;
 }
 
@@ -539,7 +535,7 @@ function cosineSim(a, b) {
 
 // Fallback when no Ollama embedding model is available: plain bag-of-words cosine similarity.
 function tokenize(text) {
-  return text.toLowerCase().match(/[a-zçğıöşü0-9]+/gi) || [];
+  return text.toLowerCase().match(/[a-z0-9]+/gi) || [];
 }
 
 function bowVector(text) {
@@ -563,7 +559,7 @@ async function cmdSimilar(filePath) {
   printFreshnessBanner(graph);
   const targetNode = graph.nodes[filePath];
   if (!targetNode) {
-    console.log(`"${filePath}" grafikte bulunamadı.`);
+    console.log(`"${filePath}" not found in the graph.`);
     return;
   }
   const others = Object.entries(graph.nodes).filter(([p]) => p !== filePath);
@@ -587,8 +583,8 @@ async function cmdSimilar(filePath) {
     saveEmbedCache(cache);
   } catch (err) {
     usedEmbeddings = false;
-    console.log(`⚠️  Ollama embedding servisine ulaşılamadı (${err.message}). Kelime tabanlı benzerliğe düşülüyor.`);
-    console.log(`   Gerçek embedding için: Ollama'yı "OLLAMA_ORIGINS=* ollama serve" + embeddings destekli bir model ile çalıştırıp OLLAMA_EMBED_MODEL ortam değişkenini ayarlayın (örn. nomic-embed-text).\n`);
+    console.log(`⚠️  Could not reach the Ollama embedding service (${err.message}). Falling back to word-based similarity.`);
+    console.log(`   For real embeddings: run Ollama with "OLLAMA_ORIGINS=* ollama serve", pull an embedding-capable model, and set the OLLAMA_EMBED_MODEL env var (e.g. nomic-embed-text).\n`);
     const targetVec = bowVector(nodeSimilarityText(filePath, targetNode));
     for (const [p, node] of others) {
       scores.push([p, cosineSimSparse(targetVec, bowVector(nodeSimilarityText(p, node)))]);
@@ -596,7 +592,7 @@ async function cmdSimilar(filePath) {
   }
 
   scores.sort((a, b) => b[1] - a[1]);
-  console.log(`${filePath} → en benzer dosyalar${usedEmbeddings ? ' (embedding)' : ' (kelime tabanlı, yaklaşık)'}:`);
+  console.log(`${filePath} → most similar files${usedEmbeddings ? ' (embedding-based)' : ' (word-based, approximate)'}:`);
   scores.slice(0, 5).forEach(([p, score]) => console.log(`  ${p}  %${Math.round(score * 100)}`));
 }
 
@@ -605,10 +601,10 @@ function cmdCallers(fnName) {
   printFreshnessBanner(graph);
   const callers = Object.entries(graph.nodes).filter(([, node]) => (node.graph && node.graph.calls || []).includes(fnName));
   if (callers.length === 0) {
-    console.log(`"${fnName}" hiçbir dosyanın call listesinde geçmiyor. (AST tabanlı, LLM'e sormaz — isim tam eşleşmeli.)`);
+    console.log(`"${fnName}" doesn't appear in any file's call list. (AST-based, doesn't ask the LLM — the name must match exactly.)`);
     return;
   }
-  console.log(`${fnName} → ${callers.length} dosyada çağrılıyor:`);
+  console.log(`${fnName} → called in ${callers.length} file(s):`);
   callers.forEach(([filePath]) => console.log(`  ${formatWithLines(filePath, findIdentifierLines(filePath, fnName))}`));
 }
 
@@ -616,24 +612,24 @@ const [, , cmd, arg] = process.argv;
 
 if (cmd === 'help' || cmd === '--help' || cmd === '-h') {
   console.log(`
-🧠 depencies.js — Repo Intelligence Ana Bağımlılık & Bilgi Grafiği
+🧠 depencies.js — Repo Intelligence Core Dependency & Knowledge Graph
 
-Kullanım:
-  node .agents/repo-intelligence-layer/scripts/depencies.js <komut> <argüman>
+Usage:
+  node .agents/repo-intelligence-layer/scripts/depencies.js <command> <argument>
 
-Komutlar:
-  query <terim>        Dosya yolu, amaç (purpose) ve entity isimlerinde alt dize araması
-  file <dosya_yolu>    Dosyanın tam kimlik kartı (kategori, risk, satır sayısı, exportlar, kararlılık)
-  dependents <dosya>   Hedef dosyayı import eden üst modülleri listeler (kim bağımlı?)
-  deps <dosya>         Hedef dosyanın import ettiği modül ve paketleri listeler
-  callers <fonksiyon>  Belirtilen fonksiyonun çağrıldığı tüm dosyaları satır satır listeler
-  where <Bileşen>      Hedef bileşenin JSX içinde render edildiği dosyaları gösterir
-  style <Bileşen>      Bileşenin en çok kullanılan prop değerlerini özetler (ikon setleri vb.)
-  impact <dosya>       Hedef dosyanın zincirleme bağımlıları ve risk seviyesi
-  change <dosya>       Hedef dosya değişirse etkilenecek ekranlar (rotalar)
-  similar <dosya>      Yapısal / anlamsal olarak en benzer dosyalar
-  i18n <terim>         i18n ters çeviri araması
-  help, -h             Bu yardım metnini gösterir
+Commands:
+  query <term>         Substring search across file paths, purpose, and entity names
+  file <file_path>      Full identity card for the file (category, risk, line count, exports, stability)
+  dependents <file>     List the modules that import the target file (who depends on it?)
+  deps <file>           List the modules and packages the target file imports
+  callers <function>    List every file that calls the given function, line by line
+  where <Component>     Show the files where the target component is rendered in JSX
+  style <Component>     Summarize the component's most-used prop values (icon sets, etc.)
+  impact <file>         The target file's transitive dependents and risk level
+  change <file>         Screens (routes) that would be affected if the target file changes
+  similar <file>        The most structurally/semantically similar files
+  i18n <term>           Reverse i18n translation search
+  help, -h              Show this help text
 `);
   process.exit(0);
 }
@@ -683,6 +679,6 @@ switch (cmd) {
     break;
   }
   default:
-    console.log(`Bilinmeyen komut: ${cmd}`);
+    console.log(`Unknown command: ${cmd}`);
     process.exit(1);
 }

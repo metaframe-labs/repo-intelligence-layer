@@ -1,0 +1,5 @@
+node_modules/
+*.tgz
+ai-reports/
+.DS_Store
+npm-debug.log*

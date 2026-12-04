@@ -1,20 +1,71 @@
-# repo-intelligence-layer
+# @metaframelabs/repo-intelligence
 
-**repo-intelligence-layer is not just another dependency graph.** It builds a semantic knowledge & closed-loop verification layer over a TypeScript / React(-Native) codebase so autonomous coding agents (Claude Code, Gemini CLI, Cursor, and similar) can navigate, reason, and act with architectural certainty without repeatedly burning tens of thousands of tokens reading raw source files.
+**Not just another dependency graph.** A zero-config semantic knowledge & closed-loop verification layer over React Native / Expo / TypeScript codebases, exposed as both an **MCP server** and a **CLI** — so coding agents (Claude Code, Cursor, Gemini CLI, and similar) can navigate, reason, and act with architectural certainty without repeatedly burning tens of thousands of tokens reading raw source files.
 
-Instead of consuming raw files, agents query compact semantic metadata and execute deterministic guardrails — dramatically reducing context usage while preserving architectural integrity.
+Instead of consuming raw files, agents query compact semantic metadata and run deterministic guardrails — dramatically reducing context usage while preserving architectural integrity.
+
+**Zero-config:** every tool resolves its target repo from `process.cwd()` by default. There is no project-specific setup file — paths, source directories, routing convention (Expo Router or classic React Navigation), and i18n layout are all auto-detected per-project at run time.
+
+---
+
+## Install & Use
+
+### As an MCP server (recommended for Claude Code)
+
+One-line setup with the Claude Code CLI:
+
+```bash
+claude mcp add repo-intelligence -- npx -y --package=@metaframelabs/repo-intelligence repo-intelligence-mcp
+```
+
+(`--package=<name>` is needed because this package exposes two bin commands — `repo-intelligence` and `repo-intelligence-mcp` — so npx needs to be told which package to fetch before it runs the second one.)
+
+Or add it to your project's `.mcp.json` directly:
+
+```json
+{
+  "mcpServers": {
+    "repo-intelligence": {
+      "command": "npx",
+      "args": ["-y", "--package=@metaframelabs/repo-intelligence", "repo-intelligence-mcp"]
+    }
+  }
+}
+```
+
+No `env` block is needed — the server infers the target repo from the directory it's launched in. Set `REPO_INTELLIGENCE_TARGET` only if you need to point it at a different directory than `cwd`.
+
+### As a CLI
+
+```bash
+npx -y @metaframelabs/repo-intelligence <tool> <command> [arg]
+```
+
+Or install it into the project so teammates get the same version:
+
+```bash
+npm install --save-dev @metaframelabs/repo-intelligence
+npx repo-intelligence list
+```
+
+```bash
+repo-intelligence kg query storage
+repo-intelligence route screen /note/[id]
+repo-intelligence blast check app/foo.tsx
+repo-intelligence i18n query "Reading Mode"
+repo-intelligence list        # show every tool + its commands
+repo-intelligence mcp         # start the MCP server over stdio
+```
 
 ---
 
 ## Architecture & Subsystems
 
-The intelligence layer is split into continuous knowledge extraction, on-demand domain navigators, and a 6-gate safety validation chain:
-
 ```
                           source files (*.ts / *.tsx)
                                       │
                                       ▼
-                        analysis.tsx (Bun Watcher)
+                        analysis.tsx (Bun Watcher, optional)
                                       ├─ TypeScript AST parser
                                       └─ Local Ollama sidecar (JSON / Markdown)
                                       │
@@ -33,17 +84,15 @@ The intelligence layer is split into continuous knowledge extraction, on-demand 
                                                                   └─ 6. AST code health
 ```
 
+All path/convention discovery (source dirs, Expo Router vs. React Navigation, i18n file layout, monorepo sub-apps) is handled by `lib/detect.js` — none of the tools below hardcode a project's folder structure.
+
 ---
 
 ## Tool Arsenal (CLI Reference)
 
-All tools are located under `.agents/repo-intelligence-layer/scripts/` and invoked with Node.js:
+Every tool is reachable two ways: `repo-intelligence <alias> <command> [arg]` (CLI) or as an MCP tool of the same full name, taking `{ command, arg }`.
 
-```bash
-node .agents/repo-intelligence-layer/scripts/<tool>.js <command> [args]
-```
-
-### 1. `depencies.js` — Core Knowledge Graph & AST Query Engine
+### 1. `kg` (`kg_query`, script: `depencies.js`) — Knowledge Graph & AST Query Engine
 - `query <term>` — Search file paths, purposes, and entity names by substring.
 - `file <path>` — Print an objective **Identity Card** (framework, role, risk, exports, size, stability).
 - `dependents <path>` — Who imports this file? (Direct upstream dependents).
@@ -52,104 +101,96 @@ node .agents/repo-intelligence-layer/scripts/<tool>.js <command> [args]
 - `where <Component>` — JSX render sites across the codebase.
 - `style <Component>` — Frequently passed props summary.
 - `impact <path>` — Transitive blast radius calculation with risk rating.
+- `change <path>` — Routes/screens affected if `<path>` changes.
 - `similar <path>` — Structurally or semantically similar modules.
-- `help` — CLI usage guide.
+- `i18n <term>` — Delegates to the i18n indexer's reverse search.
 
-### 2. `blast-radius.js` — 6-Gate Pre-Commit Safety Chain
-Chains 6 deterministic safety checks before changes are committed:
+Requires `ai-reports/knowledge_graph.json`, produced by the optional `analysis.tsx` watcher (see below).
+
+### 2. `blast` (`blast_radius`) — 6-Gate Pre-Commit Safety Chain
 ```bash
-node .agents/repo-intelligence-layer/scripts/blast-radius.js <file_path>
+repo-intelligence blast check <file_path>
 ```
 1. **TypeScript Compilation:** Zero errors enforced via `tsc --noEmit`.
-2. **Blast Radius Analysis:** Impacted direct & indirect dependents computed from `knowledge_graph.json`.
+2. **Blast Radius Analysis:** Impacted direct & indirect dependents from `knowledge_graph.json`.
 3. **Design Token Audit:** Rejects hardcoded Tailwind color classes and rogue hex/rgb values.
 4. **Zero-Emoji Enforcement:** Flags any user-visible emoji strings in UI/JSX.
 5. **i18n Integrity:** Flags untranslated hardcoded UI copy and validates translation bindings.
 6. **AST Code Health:** Flags silent empty catch blocks, lingering debuggers, and reckless `any` casts.
 
-Additional commands:
-- `changed` — Runs safety checks over all staged/unstaged git changes.
-- `tsc` — Standalone TypeScript validation gate.
-- `impact <path>` — Direct blast-radius analysis.
-- `full` — Full project audit summary.
+Additional commands: `changed` (staged/unstaged git diff), `tsc`, `impact <path>`, `full` (whole-project summary).
 
-### 3. `code-health.js` — Zero-Dependency AST Code Health & Anti-Pattern Linter
-Scans directly via the TypeScript Compiler API with zero external lint dependencies:
-- Flags empty catch blocks (`NO_EMPTY_CATCH` - silent failures).
-- Flags lingering `console.log` / `console.info` in production code.
-- Flags abandoned `debugger` statements.
-- Flags explicit `any` escapes (`: any`, `as any`).
-- Flags Rules of Hooks violations (hooks inside loops/conditionals).
+### 3. `health` (`code_health`) — Zero-Dependency AST Code Health & Anti-Pattern Linter
+Scans via the TypeScript Compiler API, no external lint dependency:
+- Empty catch blocks, lingering `console.*`, abandoned `debugger`, explicit `any` escapes, Rules-of-Hooks violations.
+- Commands: `file <path>`, `worst`, `summary`, `scan`.
 
-Commands:
-- `file <path>` — Per-file diagnostic with line numbers and snippets.
-- `worst` — Top 10 files with the highest anti-pattern count.
-- `summary` — Clean summary table across the repository.
-- `scan` — Detailed full-project scan.
+### 4. `route` (`route_navigator`) — Route Topology (Expo Router or React Navigation, auto-detected)
+If an `app/` directory exists (in the repo root or any sub-app), it's read as Expo Router's file-based routing: `(groups)`, `[dynamic]` / `[...catchAll]` params, `_layout.tsx`, `+not-found`. Otherwise it falls back to parsing `<Stack.Screen>` / `<Tab.Screen>` from a classic `App.tsx` React Navigation entry point.
+- `tree` — Hierarchical route/file tree.
+- `map` — Full route roster with caller counts.
+- `screen <route>` — Detailed identity (file, dynamic params, callers).
+- `callers <route>` — Every `router.push/replace/navigate()` or `<Link href>` call site, plus legacy `navigation.navigate()`.
+- `params <route>` — Expected route params (from dynamic segments + usage scan).
 
-### 4. `route-navigator.js` — Navigation & Route Topology
-Inspects `NavigationContainer`, stack screens, and bottom tabs:
-- `tree` — Hierarchical navigation tree (Auth / Guest stack + MainTabs).
-- `map` — Complete route roster with screen component paths and transition animations.
-- `screen <Name>` — Detailed screen identity (component file, expected `route.params`, callers).
-- `callers <Name>` — All files invoking `navigation.navigate('Name')` or `router.push()`.
-- `params <Name>` — Extracted parameter keys expected by the route.
+### 5. `supabase` (`supabase_mapper`) — Schema, Table & RPC Mapper
+Scans `.from('table')` / `.rpc('function')` call sites across all auto-detected source dirs, linking them with `supabase/migrations/*.sql`:
+- `map`, `table <name>`, `who <name>`, `rpc`, `migrations`, `types [service]`, `rebuild`.
+- Returns an empty map if the project doesn't use Supabase — that's expected, not an error.
 
-### 5. `supabase-mapper.js` — Schema, Table & RPC Mapper
-Scans `.from('table')` and `.rpc('function')` call sites, linking them with migration SQL definitions:
-- `map` — Overview of all Supabase tables, operations (SELECT, INSERT, UPSERT, DELETE), and usage count.
-- `table <name>` — Column schema (from migrations), RLS policies, filters, and consuming files.
-- `who <name>` — All files and line numbers accessing the table.
-- `rpc` — All RPC function invocations.
-- `migrations` — Registered SQL migrations with table/index breakdowns.
-- `types [service]` — Discovered TypeScript interfaces and enum types per service.
-- `rebuild` — Re-scans codebase and updates cache.
+### 6. `theme` (`theme_audit`) — Design Token & Single-Theme Enforcer
+- Flags hardcoded Tailwind color utilities and static hex/rgba values outside theme-definition files.
+- Commands: `scan`, `file <path>`, `summary`, `worst`.
 
-### 6. `theme-audit.js` — Design Token & Single-Theme Enforcer
-Guarantees UI consistency against design rules (`var(--theme-accent)`, `theme.colors.*`):
-- Flags hardcoded Tailwind color utilities (`text-purple-500`, `bg-emerald-400`, etc.).
-- Flags static hex/rgba values inside component style sheets.
-- Commands: `worst`, `summary`, `file <path>`, `scan`.
+### 7. `emoji` (`emoji_linter`) — Strict Zero-Emoji Enforcer
+- Prioritizes `CRITICAL` user-facing JSX text/props over `WARNING`-level comments/logs.
+- Commands: `scan`, `ui`, `file <path>`, `summary`, `worst`.
 
-### 7. `emoji-linter.js` — Strict Zero-Emoji Enforcer
-Scans unicode blocks across UI text nodes, props, and strings:
-- Prioritizes `CRITICAL` user-facing JSX text nodes and button labels.
-- Separates runtime strings (`ERROR`) from internal logger comments (`WARNING`).
-- Commands: `ui`, `worst`, `summary`, `file <path>`, `scan`.
-
-### 8. `i18n-indexer.js` — Bidirectional Translation Bridge
-- Reverse searches human-readable Turkish/English copy to matching translation keys (`paywall.successTitle`).
-- Discovers exact consuming files and line numbers.
-- Identifies dead or orphan locale keys across `src/i18n/locales/`.
-- Commands: `query <text_or_key>`, `build`.
+### 8. `i18n` (`i18n_indexer`) — Bidirectional Translation Bridge
+Auto-detects `translations/*.json`, `src/i18n/locales/*.json`, `locales/<lang>/translation.json`, and `*/translations/*.tsx` (`export default {...}`) across the repo and any sub-apps.
+- `query <text_or_key>` — Reverse search by translated text OR key name; shows every consuming file/line.
+- `build` — Rebuild the index (`ai-reports/i18n_index.json`).
 
 ---
 
 ## Typical Agentic Workflow
 
-Autonomous coding agents follow an 8-step execution loop:
-
 ```
-1. Task Arrival        → node .../depencies.js query <keyword>
-2. Identity Inspection → node .../depencies.js file <path>
-3. Side-Effect Check   → node .../depencies.js dependents <path>
-4. Route Context       → node .../route-navigator.js screen <ScreenName>
-5. Schema Context      → node .../supabase-mapper.js table <TableName>
-6. Localization        → node .../i18n-indexer.js query <text>
-7. Implementation      → Native AI edits (never PowerShell string replacement)
-8. Closed-Loop Gate    → node .../blast-radius.js <path> (All 6 gates must pass)
+1. Task Arrival        → repo-intelligence kg query <keyword>
+2. Identity Inspection  → repo-intelligence kg file <path>
+3. Side-Effect Check    → repo-intelligence kg dependents <path>
+4. Route Context        → repo-intelligence route screen <route>
+5. Schema Context       → repo-intelligence supabase table <TableName>
+6. Localization         → repo-intelligence i18n query <text>
+7. Implementation       → Native AI edits (never blind string replacement)
+8. Closed-Loop Gate     → repo-intelligence blast check <path>  (all 6 gates must pass)
 ```
 
 ---
 
-## Live Dashboard
+## Optional: Live Knowledge-Graph Watcher
 
-To run the continuous file-watcher daemon alongside the web dashboard:
+`kg`/`blast`'s `impact` rely on `ai-reports/knowledge_graph.json`. Build/refresh it with the optional watcher, which requires [Bun](https://bun.sh) and a local [Ollama](https://ollama.com) server (default model: `gemma4:26b`, override with `OLLAMA_HOST`/`OLLAMA_EMBED_MODEL` env vars):
 
 ```bash
-bun run .agents/repo-intelligence-layer/analysis.tsx
+repo-intelligence watch
+# or directly:
+bun run node_modules/@metaframelabs/repo-intelligence/analysis.tsx
 ```
 
-- **Dashboard:** `http://localhost:5959`
-- **Streaming SSE:** Real-time event stream of active file changes and AST updates.
-- **Interactive Knowledge Graph:** Force-directed dependency topology with risk scoring.
+- **Dashboard:** `http://localhost:5959` — live SSE event stream + force-directed dependency graph.
+- Runs continuously, incrementally re-analyzing only changed files (content-hash based).
+- Everything else in this package works without it — the watcher only feeds `kg`/`blast`'s graph-dependent commands.
+
+---
+
+## Programmatic API
+
+```js
+const { detect, TOOLS, runScript, resolveTargetRepo } = require('@metaframelabs/repo-intelligence');
+
+detect.detectProjectKind(process.cwd());   // { hasExpoRouter, hasExpo, hasReactNative, ... }
+detect.discoverSourceDirs(process.cwd());  // auto-detected source roots
+detect.discoverAppRoots(process.cwd());    // Expo Router app/ roots (incl. monorepo sub-apps)
+detect.discoverLocaleSources(process.cwd()); // i18n source files across all conventions
+```

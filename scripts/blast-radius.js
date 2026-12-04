@@ -1,22 +1,22 @@
 /**
  * blast-radius.js — Automated Blast-Radius Pre-Commit Hook
  *
- * Bir dosyada degisiklik yapildiktan sonra asagidaki tum kontrolleri
- * sirayla calistirarak "degisiklik guvenli mi?" sorusunu yanıtlar:
+ * After a file has been changed, runs all of the following checks in order
+ * to answer "is this change safe?":
  *
- *   1. TypeScript Derleme  → npx tsc --noEmit (0 hata zorunlu)
- *   2. Etki Alani          → knowledge_graph'ten etkilenen bagimlilari listele
- *   3. Tema Denetimi       → Degistirilen dosyada tema ihlali var mi?
- *   4. Emoji Denetimi      → Degistirilen dosyada emoji kacmis mi?
- *   5. i18n Kontrolu       → Yeni eklenen string'ler i18n'e baglanmis mi?
+ *   1. TypeScript Compile    → npx tsc --noEmit (0 errors required)
+ *   2. Blast Radius          → list dependents affected, from knowledge_graph
+ *   3. Theme Audit           → does the changed file have a theme violation?
+ *   4. Emoji Audit           → did an emoji slip into the changed file?
+ *   5. i18n Check            → are newly added strings wired up to i18n?
  *
- * Komutlar:
- *   node scripts/blast-radius.js <dosya_yolu>          → Tum kontroller
- *   node scripts/blast-radius.js check <dosya_yolu>    → Tum kontroller
- *   node scripts/blast-radius.js impact <dosya_yolu>   → Sadece etki alani
- *   node scripts/blast-radius.js tsc                   → Sadece TypeScript
- *   node scripts/blast-radius.js changed               → Son git commit'teki degisen dosyalar icin
- *   node scripts/blast-radius.js full                  → Tum proje tam denetim
+ * Commands:
+ *   node scripts/blast-radius.js <file_path>          → all checks
+ *   node scripts/blast-radius.js check <file_path>    → all checks
+ *   node scripts/blast-radius.js impact <file_path>   → blast radius only
+ *   node scripts/blast-radius.js tsc                   → TypeScript only
+ *   node scripts/blast-radius.js changed               → for files changed in the last git commit
+ *   node scripts/blast-radius.js full                  → full project-wide audit
  */
 
 const fs            = require('fs');
@@ -25,9 +25,9 @@ const { execSync }  = require('child_process');
 
 const REPO_ROOT      = process.cwd();
 const GRAPH_PATH     = path.join(REPO_ROOT, 'ai-reports', 'knowledge_graph.json');
-const SCRIPTS_DIR    = path.join(REPO_ROOT, '.agents', 'repo-intelligence-layer', 'scripts');
+const SCRIPTS_DIR    = __dirname;
 
-// Diger modulleri yukle
+// Load the sibling modules
 const themeAudit     = require(path.join(SCRIPTS_DIR, 'theme-audit.js'));
 const emojiLinter    = require(path.join(SCRIPTS_DIR, 'emoji-linter.js'));
 const codeHealth     = require(path.join(SCRIPTS_DIR, 'code-health.js'));
@@ -35,49 +35,49 @@ const codeHealth     = require(path.join(SCRIPTS_DIR, 'code-health.js'));
 function relPath(p) { return path.relative(REPO_ROOT, p).replace(/\\/g, '/'); }
 function absPath(p) { return path.resolve(REPO_ROOT, p); }
 
-// ─── 1. TypeScript Kontrolu ──────────────────────────────────────────────────
+// ─── 1. TypeScript Check ─────────────────────────────────────────────────────
 
 function runTsc() {
-  console.log('\n\x1b[1m[1/5] TypeScript Derleme Kontrolu\x1b[0m');
+  console.log('\n\x1b[1m[1/5] TypeScript Compile Check\x1b[0m');
   console.log('─'.repeat(60));
   try {
     const out = execSync('npx tsc --noEmit 2>&1', { cwd: REPO_ROOT, encoding: 'utf8', timeout: 60000 });
-    console.log('\x1b[32m  ✔ 0 hata — TypeScript temiz\x1b[0m');
+    console.log('\x1b[32m  ✔ 0 errors — TypeScript is clean\x1b[0m');
     return { passed: true, errors: [] };
   } catch (e) {
     const output = (e.stdout || '') + (e.stderr || '') + (e.message || '');
     const lines  = output.split('\n').filter(l => l.trim() && !l.includes('npm warn'));
-    // Hata sayisini hesapla
+    // Count the errors
     const errorLines = lines.filter(l => /error TS\d+/.test(l));
-    console.log(`\x1b[31m  ✖ ${errorLines.length} TypeScript hatasi tespit edildi:\x1b[0m`);
+    console.log(`\x1b[31m  ✖ ${errorLines.length} TypeScript errors detected:\x1b[0m`);
     errorLines.slice(0, 10).forEach(l => console.log(`    \x1b[31m${l.trim()}\x1b[0m`));
-    if (errorLines.length > 10) console.log(`    \x1b[90m... ve ${errorLines.length - 10} hata daha\x1b[0m`);
+    if (errorLines.length > 10) console.log(`    \x1b[90m... and ${errorLines.length - 10} more errors\x1b[0m`);
     return { passed: false, errors: errorLines };
   }
 }
 
-// ─── 2. Etki Alani (Blast Radius) ────────────────────────────────────────────
+// ─── 2. Blast Radius ──────────────────────────────────────────────────────────
 
 function getBlastRadius(targetRel) {
-  console.log('\n\x1b[1m[2/5] Etki Alani Analizi\x1b[0m');
+  console.log('\n\x1b[1m[2/5] Blast Radius Analysis\x1b[0m');
   console.log('─'.repeat(60));
 
   if (!fs.existsSync(GRAPH_PATH)) {
-    console.log('  \x1b[33m⚠ knowledge_graph.json bulunamadi. Sunucu calistirilmali: bun run analysis.tsx\x1b[0m');
+    console.log('  \x1b[33m⚠ knowledge_graph.json not found. Run the watcher first: bun run analysis.tsx\x1b[0m');
     return { passed: true, direct: [], indirect: [], total: 0 };
   }
 
   let graph;
   try { graph = JSON.parse(fs.readFileSync(GRAPH_PATH, 'utf8')); }
-  catch { console.log('  \x1b[33m⚠ knowledge_graph.json okunamadi\x1b[0m'); return { passed: true, direct: [], indirect: [], total: 0 }; }
+  catch { console.log('  \x1b[33m⚠ knowledge_graph.json could not be read\x1b[0m'); return { passed: true, direct: [], indirect: [], total: 0 }; }
 
   const files = graph.files || {};
 
-  // Hedef dosyanin normalize edilmis yolu
+  // Normalized path of the target file
   const normalizeKey = (p) => p.replace(/\\/g, '/').replace(/^\.\//, '');
   const targetNorm   = normalizeKey(targetRel);
 
-  // Dogrudan bagimlilar (importedBy)
+  // Direct dependents (importedBy)
   const direct = [];
   for (const [filePath, info] of Object.entries(files)) {
     const imports = info.imports || [];
@@ -87,7 +87,7 @@ function getBlastRadius(targetRel) {
     }
   }
 
-  // Dolayli bagimlilar (direct'lerin bagimlilarini da tara — 1 seviye)
+  // Indirect dependents (also scan the dependents of the direct ones — 1 level)
   const indirectSet = new Set();
   for (const d of direct) {
     const norm = normalizeKey(d.file);
@@ -106,31 +106,31 @@ function getBlastRadius(targetRel) {
   const total = direct.length + indirect.length;
 
   if (total === 0) {
-    console.log('  \x1b[32m✔ Hic dogrudan bagimlı dosya yok — dusuk risk.\x1b[0m');
+    console.log('  \x1b[32m✔ No direct dependents — low risk.\x1b[0m');
   } else {
-    // Risk ozeti
+    // Risk summary
     const criticals = direct.filter(d => d.risk === 'CRITICAL' || d.risk === 'HIGH');
     const riskColor = criticals.length > 0 ? '\x1b[31m' : direct.length > 5 ? '\x1b[33m' : '\x1b[32m';
-    console.log(`  ${riskColor}${direct.length} dogrudan bagimlı dosya\x1b[0m  (${indirect.length} dolayli)`);
+    console.log(`  ${riskColor}${direct.length} direct dependents\x1b[0m  (${indirect.length} indirect)`);
     if (criticals.length > 0) {
-      console.log(`  \x1b[31m⚠ ${criticals.length} YUKSEK/KRiTiK riskli dosya etkileniyor:\x1b[0m`);
+      console.log(`  \x1b[31m⚠ ${criticals.length} HIGH/CRITICAL-risk files affected:\x1b[0m`);
       criticals.forEach(d => console.log(`    \x1b[31m${d.file}\x1b[0m  [${d.risk}]`));
     }
-    console.log(`\n  Tum dogrudan bagimlilar:`);
+    console.log(`\n  All direct dependents:`);
     direct.slice(0, 8).forEach(d => {
       const rc = d.risk === 'CRITICAL' ? '\x1b[31m' : d.risk === 'HIGH' ? '\x1b[33m' : '\x1b[32m';
       console.log(`    ${rc}${d.file}\x1b[0m  [${d.risk}]`);
     });
-    if (direct.length > 8) console.log(`    \x1b[90m... ve ${direct.length - 8} tane daha\x1b[0m`);
+    if (direct.length > 8) console.log(`    \x1b[90m... and ${direct.length - 8} more\x1b[0m`);
   }
 
   return { passed: true, direct, indirect, total };
 }
 
-// ─── 3. Tema Denetimi ─────────────────────────────────────────────────────────
+// ─── 3. Theme Audit ───────────────────────────────────────────────────────────
 
 function runThemeCheck(targetAbs) {
-  console.log('\n\x1b[1m[3/5] Tema Token Denetimi\x1b[0m');
+  console.log('\n\x1b[1m[3/5] Theme Token Audit\x1b[0m');
   console.log('─'.repeat(60));
 
   try {
@@ -139,27 +139,27 @@ function runThemeCheck(targetAbs) {
     const warnings = violations.filter(v => v.severity === 'WARNING').length;
 
     if (violations.length === 0) {
-      console.log('  \x1b[32m✔ Tema ihlali yok\x1b[0m');
+      console.log('  \x1b[32m✔ No theme violations\x1b[0m');
     } else {
-      if (errors > 0) console.log(`  \x1b[31m✖ ${errors} tema ERROR (hardcoded Tailwind renk)\x1b[0m`);
-      if (warnings > 0) console.log(`  \x1b[33m⚠ ${warnings} tema WARNING (hardcoded hex/rgb)\x1b[0m`);
+      if (errors > 0) console.log(`  \x1b[31m✖ ${errors} theme ERROR (hardcoded Tailwind color)\x1b[0m`);
+      if (warnings > 0) console.log(`  \x1b[33m⚠ ${warnings} theme WARNING (hardcoded hex/rgb)\x1b[0m`);
       violations.slice(0, 5).forEach(v => {
         const icon = v.severity === 'ERROR' ? '\x1b[31m✖\x1b[0m' : '\x1b[33m⚠\x1b[0m';
-        console.log(`    ${icon} satir ${v.line}: \x1b[33m${v.match}\x1b[0m`);
+        console.log(`    ${icon} line ${v.line}: \x1b[33m${v.match}\x1b[0m`);
       });
-      if (violations.length > 5) console.log(`    \x1b[90m... ve ${violations.length - 5} ihlal daha\x1b[0m`);
+      if (violations.length > 5) console.log(`    \x1b[90m... and ${violations.length - 5} more violations\x1b[0m`);
     }
     return { passed: errors === 0, violations };
   } catch (e) {
-    console.log(`  \x1b[33m⚠ Tema denetimi atlanamdi: ${e.message}\x1b[0m`);
+    console.log(`  \x1b[33m⚠ Theme audit could not run: ${e.message}\x1b[0m`);
     return { passed: true, violations: [] };
   }
 }
 
-// ─── 4. Emoji Denetimi ────────────────────────────────────────────────────────
+// ─── 4. Emoji Audit ───────────────────────────────────────────────────────────
 
 function runEmojiCheck(targetAbs) {
-  console.log('\n\x1b[1m[4/5] Emoji Denetimi\x1b[0m');
+  console.log('\n\x1b[1m[4/5] Emoji Audit\x1b[0m');
   console.log('─'.repeat(60));
 
   try {
@@ -168,54 +168,54 @@ function runEmojiCheck(targetAbs) {
     const errors     = violations.filter(v => v.severity === 'ERROR').length;
 
     if (violations.length === 0) {
-      console.log('  \x1b[32m✔ Emoji ihlali yok\x1b[0m');
+      console.log('  \x1b[32m✔ No emoji violations\x1b[0m');
     } else {
-      if (criticals > 0) console.log(`  \x1b[35m✖ ${criticals} CRITICAL emoji (UI'da gorunuyor)\x1b[0m`);
+      if (criticals > 0) console.log(`  \x1b[35m✖ ${criticals} CRITICAL emoji (visible in the UI)\x1b[0m`);
       if (errors > 0)    console.log(`  \x1b[31m✖ ${errors} emoji ERROR (string literal)\x1b[0m`);
       violations.slice(0, 5).forEach(v => {
-        console.log(`    satir ${v.line}: \x1b[33m${v.emojis.join(' ')}\x1b[0m  \x1b[90m${v.lineContent.slice(0, 60)}\x1b[0m`);
+        console.log(`    line ${v.line}: \x1b[33m${v.emojis.join(' ')}\x1b[0m  \x1b[90m${v.lineContent.slice(0, 60)}\x1b[0m`);
       });
     }
     return { passed: criticals === 0 && errors === 0, violations };
   } catch (e) {
-    console.log(`  \x1b[33m⚠ Emoji denetimi atlandi: ${e.message}\x1b[0m`);
+    console.log(`  \x1b[33m⚠ Emoji audit skipped: ${e.message}\x1b[0m`);
     return { passed: true, violations: [] };
   }
 }
 
-// ─── 5. i18n Kontrolu ─────────────────────────────────────────────────────────
+// ─── 5. i18n Check ────────────────────────────────────────────────────────────
 
 function runI18nCheck(targetAbs) {
-  console.log('\n\x1b[1m[5/5] i18n Baglanti Kontrolu\x1b[0m');
+  console.log('\n\x1b[1m[5/5] i18n Wiring Check\x1b[0m');
   console.log('─'.repeat(60));
 
   let content;
   try { content = fs.readFileSync(targetAbs, 'utf8'); } catch {
-    console.log('  \x1b[33m⚠ Dosya okunamadi\x1b[0m');
+    console.log('  \x1b[33m⚠ Could not read the file\x1b[0m');
     return { passed: true, issues: [] };
   }
 
   const issues = [];
   const lines  = content.split('\n');
 
-  // useTranslation import var mi?
+  // Is there a useTranslation import?
   const hasTranslation = content.includes('useTranslation') || content.includes('useI18n') || content.includes('i18next.t(') || content.includes("from 'react-i18next'");
 
-  // JSX <Text> icinde doğrudan Turkce/Ingilizce string var mi? (t() sarmalanmamis)
-  // Heuristik: <Text> taginin icinde Latin/Turk karakterli string
+  // Is there a plain-text string directly inside a JSX <Text> (not wrapped in t())?
+  // Heuristic: a string with Latin letters inside a <Text> tag
   lines.forEach((line, idx) => {
     const trimmed = line.trim();
 
-    // Yorum veya i18n cagrisini atla
+    // Skip comments or i18n calls
     if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return;
     if (/\bt\(/.test(line) || /t\(['"`]/.test(line)) return;
     if (/i18n\.|i18next\./.test(line)) return;
 
-    // <Text>...hardcoded metin...</Text>
-    const textNodeMatch = line.match(/>\s*([A-ZÇĞİÖŞÜa-zçğışöşü][A-Za-zçğışöşüÇĞİÖŞÜ0-9\s.,!?'"-]{8,})\s*</);
+    // <Text>...hardcoded text...</Text>
+    const textNodeMatch = line.match(/>\s*([A-Za-z][A-Za-z0-9\s.,!?'"-]{8,})\s*</);
     if (textNodeMatch) {
       const str = textNodeMatch[1].trim();
-      // Kısa, teknik veya URL icerenleri atla
+      // Skip short, technical, or URL-containing strings
       if (str.length < 10 || /https?:|localhost|className|style|import|export/.test(str)) return;
       issues.push({ line: idx + 1, text: str.slice(0, 50), type: 'HARDCODED_UI_TEXT' });
     }
@@ -223,25 +223,25 @@ function runI18nCheck(targetAbs) {
 
   if (issues.length === 0) {
     if (hasTranslation) {
-      console.log('  \x1b[32m✔ useTranslation aktif — i18n baglantisi mevcut\x1b[0m');
+      console.log('  \x1b[32m✔ useTranslation is active — i18n is wired up\x1b[0m');
     } else {
-      console.log('  \x1b[90m  useTranslation bulunamadi — bu dosya ceviri kullanmiyor olabilir\x1b[0m');
+      console.log('  \x1b[90m  useTranslation not found — this file may not use translations\x1b[0m');
     }
   } else {
-    console.log(`  \x1b[33m⚠ ${issues.length} potansiyel hardcoded metin tespit edildi:\x1b[0m`);
+    console.log(`  \x1b[33m⚠ ${issues.length} potential hardcoded strings detected:\x1b[0m`);
     issues.slice(0, 5).forEach(i => {
-      console.log(`    satir ${i.line}: \x1b[33m"${i.text}"\x1b[0m`);
+      console.log(`    line ${i.line}: \x1b[33m"${i.text}"\x1b[0m`);
     });
-    if (issues.length > 5) console.log(`    \x1b[90m... ve ${issues.length - 5} tane daha\x1b[0m`);
+    if (issues.length > 5) console.log(`    \x1b[90m... and ${issues.length - 5} more\x1b[0m`);
   }
 
   return { passed: issues.length === 0, issues };
 }
 
-// ─── 6. Kod Sağlığı & Anti-Pattern Denetimi ──────────────────────────────────
+// ─── 6. Code Health & Anti-Pattern Audit ─────────────────────────────────────
 
 function runCodeHealthCheck(targetAbs) {
-  console.log('\n\x1b[1m[6/6] Kod Sağlığı & Anti-Pattern Denetimi\x1b[0m');
+  console.log('\n\x1b[1m[6/6] Code Health & Anti-Pattern Audit\x1b[0m');
   console.log('─'.repeat(60));
 
   try {
@@ -250,39 +250,39 @@ function runCodeHealthCheck(targetAbs) {
     const warnings = issues.filter(i => i.severity === 'WARNING').length;
 
     if (issues.length === 0) {
-      console.log('  \x1b[32m✔ Kod sağlığı temiz — debugger/silent fail yok\x1b[0m');
+      console.log('  \x1b[32m✔ Code health is clean — no debugger/silent-fail issues\x1b[0m');
     } else {
-      if (errors > 0) console.log(`  \x1b[31m✖ ${errors} kritik kod sağlığı ERROR (boş catch / debugger / hook ihlali)\x1b[0m`);
-      if (warnings > 0) console.log(`  \x1b[33m⚠ ${warnings} kod sağlığı WARNING (console.log / any kaçamağı)\x1b[0m`);
+      if (errors > 0) console.log(`  \x1b[31m✖ ${errors} critical code-health ERROR (empty catch / debugger / hook violation)\x1b[0m`);
+      if (warnings > 0) console.log(`  \x1b[33m⚠ ${warnings} code-health WARNING (console.log / any escape)\x1b[0m`);
       issues.slice(0, 5).forEach(i => {
         const icon = i.severity === 'ERROR' ? '\x1b[31m✖\x1b[0m' : '\x1b[33m⚠\x1b[0m';
-        console.log(`    ${icon} satir ${i.line}: \x1b[36m${i.rule}\x1b[0m - ${i.message}`);
+        console.log(`    ${icon} line ${i.line}: \x1b[36m${i.rule}\x1b[0m - ${i.message}`);
       });
-      if (issues.length > 5) console.log(`    \x1b[90m... ve ${issues.length - 5} bulgu daha\x1b[0m`);
+      if (issues.length > 5) console.log(`    \x1b[90m... and ${issues.length - 5} more findings\x1b[0m`);
     }
     return { passed: errors === 0, issues };
   } catch (e) {
-    console.log(`  \x1b[33m⚠ Kod sağlığı denetimi atlandı: ${e.message}\x1b[0m`);
+    console.log(`  \x1b[33m⚠ Code health audit skipped: ${e.message}\x1b[0m`);
     return { passed: true, issues: [] };
   }
 }
 
-// ─── Ozet Rapor ───────────────────────────────────────────────────────────────
+// ─── Summary Report ───────────────────────────────────────────────────────────
 
 function printSummary(results, targetRel) {
   const passed = Object.values(results).every(r => r.passed);
   console.log('\n' + '═'.repeat(60));
-  console.log(`\x1b[1m DEGISIKLIK GUVENLIK RAPORU\x1b[0m`);
-  console.log(`  Dosya: \x1b[36m${targetRel}\x1b[0m`);
+  console.log(`\x1b[1m CHANGE SAFETY REPORT\x1b[0m`);
+  console.log(`  File: \x1b[36m${targetRel}\x1b[0m`);
   console.log('─'.repeat(60));
 
   const checks = [
-    { name: 'TypeScript Derleme',      result: results.tsc },
-    { name: 'Etki Alani',              result: results.impact },
-    { name: 'Tema Denetimi',           result: results.theme },
-    { name: 'Emoji Denetimi',          result: results.emoji },
-    { name: 'i18n Kontrolu',           result: results.i18n },
-    { name: 'Kod Sağlığı & Anti-Pattern', result: results.health },
+    { name: 'TypeScript Compile',       result: results.tsc },
+    { name: 'Blast Radius',             result: results.impact },
+    { name: 'Theme Audit',              result: results.theme },
+    { name: 'Emoji Audit',              result: results.emoji },
+    { name: 'i18n Check',               result: results.i18n },
+    { name: 'Code Health & Anti-Pattern', result: results.health },
   ];
 
   for (const c of checks) {
@@ -291,23 +291,23 @@ function printSummary(results, targetRel) {
   }
 
   if (results.impact.total > 0) {
-    console.log(`\n  Etkilenen Dosya Sayisi: \x1b[33m${results.impact.direct.length} dogrudan\x1b[0m  ${results.impact.indirect.length} dolayli`);
+    console.log(`\n  Affected file count: \x1b[33m${results.impact.direct.length} direct\x1b[0m  ${results.impact.indirect.length} indirect`);
   }
 
   console.log('─'.repeat(60));
   if (passed) {
-    console.log('\x1b[32m  SONUC: Degisiklik guvenli — tum 6 kontrol gecti.\x1b[0m');
+    console.log('\x1b[32m  RESULT: Change is safe — all 6 checks passed.\x1b[0m');
   } else {
     const failed = checks.filter(c => !c.result.passed).map(c => c.name);
-    console.log(`\x1b[31m  SONUC: ${failed.length} kontrol BASARISIZ — commit oncesi duzeltilmeli!\x1b[0m`);
-    console.log(`  \x1b[31mBasarisiz: ${failed.join(', ')}\x1b[0m`);
+    console.log(`\x1b[31m  RESULT: ${failed.length} check(s) FAILED — fix before committing!\x1b[0m`);
+    console.log(`  \x1b[31mFailed: ${failed.join(', ')}\x1b[0m`);
   }
   console.log('═'.repeat(60) + '\n');
 
   return passed;
 }
 
-// ─── Degisen Git Dosyalari ────────────────────────────────────────────────────
+// ─── Changed Git Files ────────────────────────────────────────────────────────
 
 function getChangedFiles() {
   try {
@@ -320,36 +320,36 @@ function getChangedFiles() {
   }
 }
 
-// ─── Tam Proje Denetimi ────────────────────────────────────────────────────────
+// ─── Full Project Audit ────────────────────────────────────────────────────────
 
 function runFullAudit() {
-  console.log('\n\x1b[1m TAM PROJE DENETiMi\x1b[0m\n');
+  console.log('\n\x1b[1m FULL PROJECT AUDIT\x1b[0m\n');
 
   // TSC
   const tsc = runTsc();
 
-  // Tema ozet
-  console.log('\n\x1b[1m[TEMA] Tum Proje Ozeti\x1b[0m');
+  // Theme summary
+  console.log('\n\x1b[1m[THEME] Project-Wide Summary\x1b[0m');
   console.log('─'.repeat(60));
   const { execSync: exec2 } = require('child_process');
   try {
     const out = exec2(`node "${path.join(SCRIPTS_DIR, 'theme-audit.js')}" summary`, { cwd: REPO_ROOT, encoding: 'utf8' });
-    // Sadece son satiri goster
-    const summaryLine = out.split('\n').filter(l => l.includes('TOPLAM')).pop() || '';
+    // Show only the last line
+    const summaryLine = out.split('\n').filter(l => l.includes('TOTAL')).pop() || '';
     console.log('  ' + summaryLine.trim());
   } catch {}
 
-  // Emoji ozet
-  console.log('\n\x1b[1m[EMOJi] Tum Proje Ozeti\x1b[0m');
+  // Emoji summary
+  console.log('\n\x1b[1m[EMOJI] Project-Wide Summary\x1b[0m');
   console.log('─'.repeat(60));
   try {
     const out = exec2(`node "${path.join(SCRIPTS_DIR, 'emoji-linter.js')}" summary`, { cwd: REPO_ROOT, encoding: 'utf8' });
-    const summaryLine = out.split('\n').filter(l => l.includes('TOPLAM')).pop() || '';
+    const summaryLine = out.split('\n').filter(l => l.includes('TOTAL')).pop() || '';
     console.log('  ' + summaryLine.trim());
   } catch {}
 
   console.log('\n' + '═'.repeat(60));
-  console.log(`  TypeScript: ${tsc.passed ? '\x1b[32m✔ Temiz\x1b[0m' : `\x1b[31m✖ ${tsc.errors.length} hata\x1b[0m`}`);
+  console.log(`  TypeScript: ${tsc.passed ? '\x1b[32m✔ Clean\x1b[0m' : `\x1b[31m✖ ${tsc.errors.length} errors\x1b[0m`}`);
   console.log('═'.repeat(60) + '\n');
 }
 
@@ -361,44 +361,44 @@ if (require.main === module) {
 
   if (command === 'help' || command === '--help' || command === '-h') {
     console.log(`
-🛡 blast-radius.js — Değişiklik Güvenlik & Etki Zinciri
+🛡 blast-radius.js — Change Safety & Impact Chain
 
-Kullanım:
-  node .agents/repo-intelligence-layer/scripts/blast-radius.js [komut|dosya]
+Usage:
+  node .agents/repo-intelligence-layer/scripts/blast-radius.js [command|file]
 
-Komutlar:
-  <dosya_yolu>     5'li tam denetim zinciri (TSC -> Etki Alanı -> Tema -> Emoji -> i18n)
-  check <dosya>    Belirtilen dosya için tam güvenlik denetimi çalıştırır
-  changed          Git staged/unstaged değişmiş tüm dosyaları sırayla denetler
-  full             Tüm projede TSC, tema özeti ve emoji özetini tek seferde raporlar
-  impact <dosya>   Yalnızca hedef dosyanın knowledge_graph üzerindeki etki alanını gösterir
-  tsc              Yalnızca TypeScript derleme kontrolünü (0 hata) çalıştırır
-  help, -h         Bu yardım metnini gösterir
+Commands:
+  <file_path>      Full 5-part check chain (TSC -> Blast Radius -> Theme -> Emoji -> i18n)
+  check <file>     Runs the full safety audit for the given file
+  changed          Audits every git staged/unstaged changed file in turn
+  full             Reports TSC, theme summary, and emoji summary for the whole project in one pass
+  impact <file>    Shows only the target file's blast radius from the knowledge graph
+  tsc              Runs only the TypeScript compile check (0 errors)
+  help, -h         Show this help text
 `);
     process.exit(0);
   }
 
-  // blast-radius.js <dosya> → tum kontroller
+  // blast-radius.js <file> → all checks
   if (!command || command === 'check') {
     const target = args[command === 'check' ? 1 : 0];
     if (!target) {
-      console.error('Kullanım: node scripts/blast-radius.js <dosya_yolu>');
-      console.error('         node scripts/blast-radius.js check <dosya_yolu>');
-      console.error('         node scripts/blast-radius.js tsc');
-      console.error('         node scripts/blast-radius.js changed');
-      console.error('         node scripts/blast-radius.js full');
-      console.error('         node scripts/blast-radius.js help');
+      console.error('Usage: node scripts/blast-radius.js <file_path>');
+      console.error('       node scripts/blast-radius.js check <file_path>');
+      console.error('       node scripts/blast-radius.js tsc');
+      console.error('       node scripts/blast-radius.js changed');
+      console.error('       node scripts/blast-radius.js full');
+      console.error('       node scripts/blast-radius.js help');
       process.exit(1);
     }
     const targetAbs = absPath(target);
     const targetRel = relPath(targetAbs);
 
     if (!fs.existsSync(targetAbs)) {
-      console.error(`\x1b[31mDosya bulunamadi: ${targetAbs}\x1b[0m`);
+      console.error(`\x1b[31mFile not found: ${targetAbs}\x1b[0m`);
       process.exit(1);
     }
 
-    console.log(`\n\x1b[1m BLAST-RADIUS DENETiMi\x1b[0m  →  \x1b[36m${targetRel}\x1b[0m`);
+    console.log(`\n\x1b[1m BLAST-RADIUS AUDIT\x1b[0m  →  \x1b[36m${targetRel}\x1b[0m`);
 
     const results = {
       tsc:    runTsc(),
@@ -414,7 +414,7 @@ Komutlar:
 
   } else if (command === 'impact') {
     const target = args[1];
-    if (!target) { console.error('Kullanim: node scripts/blast-radius.js impact <dosya_yolu>'); process.exit(1); }
+    if (!target) { console.error('Usage: node scripts/blast-radius.js impact <file_path>'); process.exit(1); }
     getBlastRadius(relPath(absPath(target)));
 
   } else if (command === 'tsc') {
@@ -424,10 +424,10 @@ Komutlar:
   } else if (command === 'changed') {
     const files = getChangedFiles();
     if (files.length === 0) {
-      console.log('\x1b[90mDegisen dosya bulunamadi.\x1b[0m');
+      console.log('\x1b[90mNo changed files found.\x1b[0m');
       process.exit(0);
     }
-    console.log(`\n\x1b[1mDegisen ${files.length} dosya denetleniyor...\x1b[0m`);
+    console.log(`\n\x1b[1mAuditing ${files.length} changed file(s)...\x1b[0m`);
     let anyFailed = false;
     for (const f of files) {
       const abs = absPath(f);
@@ -439,10 +439,10 @@ Komutlar:
       const themeErrors = theme.filter(v => v.severity === 'ERROR').length;
       const emojCrits   = emoji.filter(v => v.severity === 'CRITICAL').length;
       const emojErrors  = emoji.filter(v => v.severity === 'ERROR').length;
-      console.log(`  Tema: ${themeErrors === 0 ? '\x1b[32m✔\x1b[0m' : `\x1b[31m✖ ${themeErrors} ERROR\x1b[0m`}  Emoji: ${emojCrits + emojErrors === 0 ? '\x1b[32m✔\x1b[0m' : `\x1b[31m✖ ${emojCrits + emojErrors}\x1b[0m`}`);
+      console.log(`  Theme: ${themeErrors === 0 ? '\x1b[32m✔\x1b[0m' : `\x1b[31m✖ ${themeErrors} ERROR\x1b[0m`}  Emoji: ${emojCrits + emojErrors === 0 ? '\x1b[32m✔\x1b[0m' : `\x1b[31m✖ ${emojCrits + emojErrors}\x1b[0m`}`);
       if (themeErrors > 0 || emojCrits > 0 || emojErrors > 0) anyFailed = true;
     }
-    // Bir kere TSC calistir
+    // Run TSC once
     console.log('');
     const tsc = runTsc();
     if (!tsc.passed) anyFailed = true;
@@ -452,11 +452,11 @@ Komutlar:
     runFullAudit();
 
   } else {
-    // Dogrudan dosya yolu verilmis olabilir
+    // A bare file path may have been given directly
     const targetAbs = absPath(command);
     if (fs.existsSync(targetAbs)) {
       const targetRel = relPath(targetAbs);
-      console.log(`\n\x1b[1m BLAST-RADIUS DENETiMi\x1b[0m  →  \x1b[36m${targetRel}\x1b[0m`);
+      console.log(`\n\x1b[1m BLAST-RADIUS AUDIT\x1b[0m  →  \x1b[36m${targetRel}\x1b[0m`);
       const results = {
         tsc:    runTsc(),
         impact: getBlastRadius(targetRel),
@@ -468,7 +468,7 @@ Komutlar:
       const passed = printSummary(results, targetRel);
       process.exit(passed ? 0 : 1);
     } else {
-      console.error(`\x1b[31mBilinmeyen komut veya dosya: "${command}"\x1b[0m`);
+      console.error(`\x1b[31mUnknown command or file: "${command}"\x1b[0m`);
       process.exit(1);
     }
   }

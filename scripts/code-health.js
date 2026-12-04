@@ -1,51 +1,33 @@
 /**
- * code-health.js — AST Tabanlı Hafif Kod Sağlığı & Anti-Pattern Linter'ı
+ * code-health.js — Lightweight AST-Based Code Health & Anti-Pattern Linter
  *
- * Sıfır harici paket bağımlılığıyla doğrudan TypeScript Compiler API (AST) üzerinden:
- *   1. Unutulmuş console.log / console.info / debugger kalıntıları
- *   2. Tehlikeli boş catch blokları (silent fail / hata yutma)
- *   3. Kontrolsüz veya tembel `any` tip kaçamakları (as any, : any)
- *   4. Kullanılmayan veya gereksiz import kalıntıları
- *   5. react-hooks/rules-of-hooks ihlalleri (döngü/koşul içinde hook çağrısı)
+ * Zero external package dependencies — works directly off the TypeScript
+ * Compiler API (AST) to flag:
+ *   1. Forgotten console.log / console.info / debugger leftovers
+ *   2. Dangerous empty catch blocks (silent fail / swallowed errors)
+ *   3. Unchecked or lazy `any` type escapes (as any, : any)
+ *   4. Unused or redundant import leftovers
+ *   5. react-hooks/rules-of-hooks violations (a hook called inside a loop/condition)
  *
- * Komutlar:
- *   node scripts/code-health.js <dosya>          → Tek dosyayı denetle
- *   node scripts/code-health.js file <dosya>     → Tek dosyayı denetle
- *   node scripts/code-health.js summary          → Tüm projede kod sağlığı özeti
- *   node scripts/code-health.js worst            → En fazla anti-pattern bulunan ilk 10 dosya
- *   node scripts/code-health.js scan             → Tüm projeyi detaylı tara (varsayılan)
- *   node scripts/code-health.js help             → Yardım metni
+ * Commands:
+ *   node scripts/code-health.js <file>          → audit a single file
+ *   node scripts/code-health.js file <file>     → audit a single file
+ *   node scripts/code-health.js summary          → project-wide code health summary
+ *   node scripts/code-health.js worst            → the 10 files with the most anti-patterns
+ *   node scripts/code-health.js scan             → full project scan, in detail (default)
+ *   node scripts/code-health.js help             → help text
  */
 
 const fs = require('fs');
 const path = require('path');
 const ts = require('typescript');
+const detect = require('../lib/detect');
 
 const REPO_ROOT = process.cwd();
-const SRC_DIRS = [
-  path.join(REPO_ROOT, 'app'),
-  path.join(REPO_ROOT, 'components'),
-  path.join(REPO_ROOT, 'context'),
-  path.join(REPO_ROOT, 'services'),
-  path.join(REPO_ROOT, 'utils'),
-  path.join(REPO_ROOT, 'store'),
-  path.join(REPO_ROOT, 'hooks'),
-  path.join(REPO_ROOT, 'types'),
-  path.join(REPO_ROOT, 'src'),
-  path.join(REPO_ROOT, 'cms', 'src'),
-];
+const SRC_DIRS = detect.discoverSourceDirs(REPO_ROOT);
 
-// Yoksayılacak dosyalar / dizinler
-const SKIP_PATTERNS = [
-  'node_modules',
-  '.expo',
-  '.next',
-  'dist',
-  'build',
-  'ai-reports',
-  '.agents',
-  'scripts',
-];
+// Files / directories to ignore
+const SKIP_PATTERNS = [...detect.EXCLUDED_DIRS, 'scripts'];
 
 function relPath(p) {
   return path.relative(REPO_ROOT, p).replace(/\\/g, '/');
@@ -66,7 +48,7 @@ function getSourceFiles(dir, fileList = []) {
   return fileList;
 }
 
-// ─── AST Bazlı Kural Denetçisi ────────────────────────────────────────────────
+// ─── AST-Based Rule Checker ───────────────────────────────────────────────────
 
 function auditCodeHealth(filePath) {
   const rel = relPath(filePath);
@@ -99,12 +81,12 @@ function auditCodeHealth(filePath) {
         line: getLine(node.getStart()),
         rule: 'NO_DEBUGGER',
         severity: 'ERROR',
-        message: 'Unutulmuş debugger ifadesi tespit edildi.',
+        message: 'Forgotten debugger statement detected.',
         snippet: node.getText(sourceFile),
       });
     }
 
-    // 2. Console.log / console.info (console.error ve warn hariç tutulabilir veya uyarılabilir)
+    // 2. Console.log / console.info (console.error and warn can be excluded or just flagged)
     if (ts.isCallExpression(node)) {
       const expr = node.expression;
       if (
@@ -118,13 +100,13 @@ function auditCodeHealth(filePath) {
             line: getLine(node.getStart()),
             rule: 'NO_CONSOLE_LOG',
             severity: 'WARNING',
-            message: `Üretim kodunda console.${method} bırakılmamalıdır.`,
+            message: `console.${method} should not be left in production code.`,
             snippet: node.getText(sourceFile).slice(0, 60),
           });
         }
       }
 
-      // 5. Hookların koşul / döngü içinde çağrılması (Rules of Hooks)
+      // 5. Hooks called inside a condition/loop (Rules of Hooks)
       if (inConditionOrLoop) {
         const fnName = expr.getText(sourceFile);
         if (/^use[A-Z0-9]/.test(fnName)) {
@@ -133,17 +115,17 @@ function auditCodeHealth(filePath) {
             line: getLine(node.getStart()),
             rule: 'HOOKS_IN_LOOP_OR_CONDITION',
             severity: 'ERROR',
-            message: `React Hook'u (${fnName}) döngü, koşul veya iç içe fonksiyon içinde çağrılamaz.`,
+            message: `React Hook (${fnName}) cannot be called inside a loop, condition, or nested function.`,
             snippet: node.getText(sourceFile).slice(0, 60),
           });
         }
       }
     }
 
-    // 3. Boş Catch Blokları (Silent Fail)
+    // 3. Empty Catch Blocks (Silent Fail)
     if (ts.isCatchClause(node)) {
       const block = node.block;
-      // Yalnızca boş veya sadece yorum satırı içeren bloklar
+      // Only flag blocks that are empty or contain just a comment
       const statements = block.statements;
       if (statements.length === 0) {
         issues.push({
@@ -151,25 +133,25 @@ function auditCodeHealth(filePath) {
           line: getLine(node.getStart()),
           rule: 'NO_EMPTY_CATCH',
           severity: 'ERROR',
-          message: 'Boş catch bloğu! Hata yutuluyor (silent failure). En azından loglanmalı veya yönetilmelidir.',
+          message: 'Empty catch block! The error is being swallowed (silent failure) — it should at least be logged or handled.',
           snippet: node.getText(sourceFile).slice(0, 60),
         });
       }
     }
 
-    // 4. Any Tip Kaçamakları (: any veya as any)
+    // 4. Any Type Escapes (: any or as any)
     if (node.kind === ts.SyntaxKind.AnyKeyword) {
       issues.push({
         file: rel,
         line: getLine(node.getStart()),
         rule: 'NO_EXPLICIT_ANY',
         severity: 'WARNING',
-        message: 'Açık "any" tipi tespit edildi. Uygun bir tip veya "unknown" tercih edilmelidir.',
+        message: 'Explicit "any" type detected. Prefer a proper type or "unknown".',
         snippet: node.parent ? node.parent.getText(sourceFile).slice(0, 50) : 'any',
       });
     }
 
-    // Döngü veya Koşul Takibi
+    // Track loops/conditions
     const isControlFlow =
       ts.isIfStatement(node) ||
       ts.isForStatement(node) ||
@@ -186,12 +168,12 @@ function auditCodeHealth(filePath) {
   return issues;
 }
 
-// ─── Çıktı Formatlama ────────────────────────────────────────────────────────
+// ─── Output Formatting ───────────────────────────────────────────────────────
 
 function printIssues(issues, fileLabel) {
   if (issues.length === 0) {
-    console.log(`\x1b[32m✔ Kod sağlığı kusursuz — anti-pattern veya kalıntı bulunamadı.\x1b[0m`);
-    if (fileLabel) console.log(`   Dosya: ${fileLabel}`);
+    console.log(`\x1b[32m✔ Code health is spotless — no anti-patterns or leftovers found.\x1b[0m`);
+    if (fileLabel) console.log(`   File: ${fileLabel}`);
     return;
   }
 
@@ -204,11 +186,11 @@ function printIssues(issues, fileLabel) {
   let warnings = 0;
 
   for (const [file, items] of Object.entries(byFile)) {
-    console.log(`\n\x1b[1m${file}\x1b[0m  (${items.length} bulgu)`);
+    console.log(`\n\x1b[1m${file}\x1b[0m  (${items.length} findings)`);
     console.log('─'.repeat(70));
     for (const item of items) {
       const icon = item.severity === 'ERROR' ? '\x1b[31m✖ ERROR  \x1b[0m' : '\x1b[33m⚠ WARNING\x1b[0m';
-      console.log(`  ${icon}  satır ${String(item.line).padEnd(5)}  \x1b[36m${item.rule}\x1b[0m`);
+      console.log(`  ${icon}  line ${String(item.line).padEnd(5)}  \x1b[36m${item.rule}\x1b[0m`);
       console.log(`             ${item.message}`);
       console.log(`             \x1b[90m${item.snippet.trim().replace(/\n/g, ' ')}\x1b[0m`);
       if (item.severity === 'ERROR') errors++;
@@ -217,7 +199,7 @@ function printIssues(issues, fileLabel) {
   }
 
   console.log('\n' + '═'.repeat(70));
-  console.log(`  Toplam: \x1b[31m${errors} ERROR\x1b[0m  \x1b[33m${warnings} WARNING\x1b[0m  (${issues.length} bulgu, ${Object.keys(byFile).length} dosya)`);
+  console.log(`  Total: \x1b[31m${errors} ERROR\x1b[0m  \x1b[33m${warnings} WARNING\x1b[0m  (${issues.length} findings, ${Object.keys(byFile).length} files)`);
   console.log('═'.repeat(70));
 }
 
@@ -232,12 +214,12 @@ function printSummary(allIssues) {
   const sorted = Object.entries(byFile).sort((a, b) => b[1].total - a[1].total);
 
   if (sorted.length === 0) {
-    console.log('\x1b[32m✔ Proje kodu tertemiz — hiç anti-pattern yok!\x1b[0m');
+    console.log('\x1b[32m✔ Project code is spotless — no anti-patterns!\x1b[0m');
     return;
   }
 
-  console.log(`\n\x1b[1m🩺 KOD SAĞLIĞI ÖZETİ\x1b[0m — ${sorted.length} dosyada bulgu\n`);
-  console.log('  Dosya'.padEnd(60) + 'ERROR  WARN   TOPLAM');
+  console.log(`\n\x1b[1m🩺 CODE HEALTH SUMMARY\x1b[0m — findings in ${sorted.length} files\n`);
+  console.log('  File'.padEnd(60) + 'ERROR  WARN   TOTAL');
   console.log('─'.repeat(80));
   for (const [file, counts] of sorted) {
     const fileShort = file.length > 55 ? '...' + file.slice(-52) : file;
@@ -248,7 +230,7 @@ function printSummary(allIssues) {
   const totalErr = allIssues.filter(i => i.severity === 'ERROR').length;
   const totalWarn = allIssues.filter(i => i.severity === 'WARNING').length;
   console.log('─'.repeat(80));
-  console.log(`  ${'TOPLAM'.padEnd(58)}\x1b[31m${String(totalErr).padEnd(7)}\x1b[0m\x1b[33m${String(totalWarn).padEnd(7)}\x1b[0m${allIssues.length}`);
+  console.log(`  ${'TOTAL'.padEnd(58)}\x1b[31m${String(totalErr).padEnd(7)}\x1b[0m\x1b[33m${String(totalWarn).padEnd(7)}\x1b[0m${allIssues.length}`);
 }
 
 // ─── CLI Entry Point ─────────────────────────────────────────────────────────
@@ -259,28 +241,28 @@ if (require.main === module) {
 
   if (command === 'help' || command === '--help' || command === '-h') {
     console.log(`
-🩺 code-health.js — AST Kod Sağlığı & Anti-Pattern Linter'ı
+🩺 code-health.js — AST Code Health & Anti-Pattern Linter
 
-Kullanım:
-  node .agents/repo-intelligence-layer/scripts/code-health.js [komut] [argüman]
+Usage:
+  node .agents/repo-intelligence-layer/scripts/code-health.js [command] [argument]
 
-Komutlar:
-  file <dosya>     Tek bir dosyadaki anti-pattern ve kod sağlığı açıklarını listeler
-  summary          Tüm projede dosya bazlı bulgu tablosunu gösterir
-  worst            En fazla kod sağlığı uyarısı içeren ilk 10 dosyayı listeler
-  scan             Tüm projeyi detaylı tara (varsayılan)
-  help, -h         Bu yardım metnini gösterir
+Commands:
+  file <file>      List anti-patterns and code health issues for a single file
+  summary          Show a project-wide, per-file findings table
+  worst            List the 10 files with the most code health warnings
+  scan             Full project scan, in detail (default)
+  help, -h         Show this help text
 `);
     process.exit(0);
   } else if (command === 'file' || (!['summary', 'worst', 'scan'].includes(command) && fs.existsSync(command))) {
     const target = command === 'file' ? args[1] : command;
     if (!target) {
-      console.error('Kullanım: node scripts/code-health.js file <dosya_yolu>');
+      console.error('Usage: node scripts/code-health.js file <file_path>');
       process.exit(1);
     }
     const abs = path.resolve(REPO_ROOT, target);
     if (!fs.existsSync(abs)) {
-      console.error(`Dosya bulunamadı: ${abs}`);
+      console.error(`File not found: ${abs}`);
       process.exit(1);
     }
     const issues = auditCodeHealth(abs);
@@ -304,21 +286,21 @@ Komutlar:
       .slice(0, 10);
 
     if (worst10.length === 0) {
-      console.log('\x1b[32m✔ Proje temiz — hiç kod sağlığı ihlali yok!\x1b[0m');
+      console.log('\x1b[32m✔ Project is clean — no code health violations!\x1b[0m');
     } else {
-      console.log('\n\x1b[1m🔥 EN FAZLA KOD SAĞLIĞI UYARISI OLAN 10 DOSYA\x1b[0m\n');
+      console.log('\n\x1b[1m🔥 TOP 10 FILES BY CODE HEALTH WARNINGS\x1b[0m\n');
       worst10.forEach(([file, list], idx) => {
         const errs = list.filter(i => i.severity === 'ERROR').length;
         const warns = list.filter(i => i.severity === 'WARNING').length;
         console.log(`  ${String(idx + 1).padStart(2)}. ${file}`);
-        console.log(`      \x1b[31m${errs} ERROR\x1b[0m  \x1b[33m${warns} WARNING\x1b[0m  (toplam: ${list.length})`);
+        console.log(`      \x1b[31m${errs} ERROR\x1b[0m  \x1b[33m${warns} WARNING\x1b[0m  (total: ${list.length})`);
       });
     }
   } else {
     // scan
     let allFiles = [];
     for (const dir of SRC_DIRS) allFiles = allFiles.concat(getSourceFiles(dir));
-    console.log(`\n🔍 ${allFiles.length} dosya AST ile denetleniyor...`);
+    console.log(`\n🔍 Auditing ${allFiles.length} files via AST...`);
     const allIssues = allFiles.flatMap(f => auditCodeHealth(f));
     printIssues(allIssues);
   }

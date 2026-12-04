@@ -1,27 +1,26 @@
 const fs = require('fs');
 const path = require('path');
+const detect = require('../lib/detect');
 
 const REPO_ROOT = process.cwd();
-const LOCALES_DIR = path.join(REPO_ROOT, 'src', 'i18n', 'locales');
-const SRC_DIR = path.join(REPO_ROOT, 'src');
 const OUTPUT_INDEX_PATH = path.join(REPO_ROOT, 'ai-reports', 'i18n_index.json');
 
-// Türkçe karakter & aksan normalizasyonu (ı/i eşleşmesi dahil)
+const EXCLUDED_DIRS = detect.EXCLUDED_DIRS;
+
+// Normalize text for matching: lowercase + strip accents/diacritics.
 function normalizeText(text) {
   if (!text || typeof text !== 'string') return '';
   return text
-    .toLocaleLowerCase('tr')
-    .replace(/ı/g, 'i')
-    .replace(/İ/g, 'i')
+    .toLowerCase()
     .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
+  .replace(/[\u0300-\u036f]/g, '')
     .trim();
 }
 
-// Nested JSON objesini 'a.b.c' biçiminde düzleştirme
+// Flatten a nested JSON object into 'a.b.c' form
 function flattenObject(obj, prefix = '') {
   let result = {};
-  for (const [key, value] of Object.entries(obj)) {
+  for (const [key, value] of Object.entries(obj || {})) {
     const fullKey = prefix ? `${prefix}.${key}` : key;
     if (value && typeof value === 'object' && !Array.isArray(value)) {
       Object.assign(result, flattenObject(value, fullKey));
@@ -32,28 +31,42 @@ function flattenObject(obj, prefix = '') {
   return result;
 }
 
-// Projedeki tüm .ts / .tsx dosyalarını bulma
+// Scan every source file in the project (excluding heavy/irrelevant directories)
 function getSourceFiles(dir, fileList = []) {
-  if (!fs.existsSync(dir)) return fileList;
-  const files = fs.readdirSync(dir, { withFileTypes: true });
-  for (const file of files) {
-    const fullPath = path.join(dir, file.name);
-    if (file.isDirectory()) {
-      if (file.name !== 'node_modules' && file.name !== '.expo') {
-        getSourceFiles(fullPath, fileList);
-      }
-    } else if (/\.(tsx|ts|jsx|js)$/.test(file.name)) {
-      fileList.push(fullPath);
-    }
-  }
-  return fileList;
+  return detect.walkFiles(dir, {}, fileList);
 }
 
-// Dosyalardaki tüm string literalleri ve satır numaralarını regex ile çıkarma
+// Evaluate plain JS object literals of the form `export default { ... }` (as
+// used by some language files) without importing them. These files only
+// contain string/object literals, no import/require/JSX — so it's safe to
+// eval them in isolation via Function.
+function evalDefaultExportObject(content) {
+  const stripped = content
+    .replace(/^\s*export\s+default\s*/m, '')
+    .replace(/;\s*$/, '');
+  // eslint-disable-next-line no-new-func
+  const factory = new Function(`"use strict"; return (${stripped});`);
+  return factory();
+}
+
+// Locale source discovery now goes through lib/detect.js — fully automatic
+// and not tied to any specific project (zero-config).
+function discoverLocaleSources() {
+  return detect.discoverLocaleSources(REPO_ROOT);
+}
+
+function loadLocaleSource(source) {
+  const raw = fs.readFileSync(source.filePath, 'utf8');
+  if (source.kind === 'json') return JSON.parse(raw);
+  if (source.kind === 'tsx-object') return evalDefaultExportObject(raw);
+  return {};
+}
+
+// Extract every string literal and its line number via regex
 function extractStringLiterals(content) {
   const lines = content.split('\n');
   const found = [];
-  // Tek tırnak, çift tırnak veya backtick içindeki olası i18n anahtarları
+  // Candidate i18n keys inside single quotes, double quotes, or backticks
   const stringRegex = /['"`]([a-zA-Z0-9_\-.]+)['"`]/g;
 
   lines.forEach((line, lineIndex) => {
@@ -69,45 +82,49 @@ function extractStringLiterals(content) {
   return found;
 }
 
-// Ana İndeksleme Fonksiyonu
+// Main Indexing Function
 function buildI18nIndex() {
   const startTime = Date.now();
 
-  if (!fs.existsSync(LOCALES_DIR)) {
-    console.error(`❌ Locales dizini bulunamadı: ${LOCALES_DIR}`);
+  const sources = discoverLocaleSources();
+  if (sources.length === 0) {
+    console.error(`❌ No translation source found (tried src/i18n/locales, translations/*.json, */app/translations/*.tsx).`);
     return null;
   }
 
-  // 1. Locale dosyalarını oku ve düzleştir
-  const localeFiles = fs.readdirSync(LOCALES_DIR).filter(f => f.endsWith('.json'));
-  const translations = {}; // { 'sos.nonVerbal': { tr: '...', en: '...' } }
+  // 1. Read and flatten the locale files
+  const translations = {}; // { 'sos.nonVerbal': { values: { 'root:en': '...' }, usedIn: [] } }
   const knownKeysSet = new Set();
+  const scopesSeen = new Set();
 
-  localeFiles.forEach(file => {
-    const lang = path.basename(file, '.json');
-    const filePath = path.join(LOCALES_DIR, file);
+  for (const source of sources) {
+    scopesSeen.add(source.scope);
     try {
-      const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      const raw = loadLocaleSource(source);
       const flat = flattenObject(raw);
+      const langTag = `${source.scope}:${source.lang}`;
       for (const [key, value] of Object.entries(flat)) {
+        const scopedKey = `${source.scope}/${key}`;
         knownKeysSet.add(key);
-        if (!translations[key]) {
-          translations[key] = { values: {}, usedIn: [] };
+        knownKeysSet.add(scopedKey);
+        if (!translations[scopedKey]) {
+          translations[scopedKey] = { key, scope: source.scope, values: {}, usedIn: [] };
         }
-        translations[key].values[lang] = value;
+        translations[scopedKey].values[langTag] = value;
       }
     } catch (e) {
-      console.warn(`⚠️ Locale dosyası okunamadı: ${file}`, e.message);
+      console.warn(`⚠️ Could not read translation source: ${path.relative(REPO_ROOT, source.filePath)} — ${e.message}`);
     }
-  });
+  }
 
-  // 2. Kaynak dosyaları tara ve bilinen anahtarları eşle
-  const sourceFiles = getSourceFiles(SRC_DIR);
+  // 2. Scan source files and match known keys (whole repo, minus heavy directories)
+  const sourceFiles = getSourceFiles(REPO_ROOT);
   const keyUsageMap = new Map(); // key -> Map(relPath -> Set(lines))
 
   sourceFiles.forEach(absPath => {
     const relPath = path.relative(REPO_ROOT, absPath).replace(/\\/g, '/');
-    const content = fs.readFileSync(absPath, 'utf8');
+    let content;
+    try { content = fs.readFileSync(absPath, 'utf8'); } catch { return; }
     const literals = extractStringLiterals(content);
 
     literals.forEach(({ value, line }) => {
@@ -124,22 +141,23 @@ function buildI18nIndex() {
     });
   });
 
-  // 3. İndeks veri modelini oluştur
+  // 3. Build the index data model (both the bare key and the scoped key can match)
   for (const [key, fileMap] of keyUsageMap.entries()) {
-    if (translations[key]) {
-      const usedInList = [];
-      for (const [file, linesSet] of fileMap.entries()) {
-        usedInList.push({
-          file,
-          lines: Array.from(linesSet).sort((a, b) => a - b)
-        });
+    const usedInList = [];
+    for (const [file, linesSet] of fileMap.entries()) {
+      usedInList.push({ file, lines: Array.from(linesSet).sort((a, b) => a - b) });
+    }
+    for (const scopedKey of Object.keys(translations)) {
+      const entry = translations[scopedKey];
+      if (entry.key === key || scopedKey === key) {
+        entry.usedIn = usedInList;
       }
-      translations[key].usedIn = usedInList;
     }
   }
 
   const indexData = {
     generatedAt: Date.now(),
+    scopes: [...scopesSeen],
     totalKeys: Object.keys(translations).length,
     totalFilesScanned: sourceFiles.length,
     translations
@@ -159,25 +177,14 @@ function isIndexStale() {
   if (!fs.existsSync(OUTPUT_INDEX_PATH)) return true;
   const indexMtime = fs.statSync(OUTPUT_INDEX_PATH).mtimeMs;
 
-  // 1. Locales dizinini kontrol et
-  if (fs.existsSync(LOCALES_DIR)) {
-    const localeFiles = fs.readdirSync(LOCALES_DIR);
-    for (const file of localeFiles) {
-      const full = path.join(LOCALES_DIR, file);
-      if (fs.statSync(full).mtimeMs > indexMtime) return true;
-    }
-  }
-
-  // 2. Src dizinindeki en son değiştirilen dosyalara bak
   function checkStaleDir(dir) {
     if (!fs.existsSync(dir)) return false;
     const entries = fs.readdirSync(dir, { withFileTypes: true });
     for (const entry of entries) {
+      if (EXCLUDED_DIRS.has(entry.name)) continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (entry.name !== 'node_modules' && entry.name !== '.expo') {
-          if (checkStaleDir(full)) return true;
-        }
+        if (checkStaleDir(full)) return true;
       } else if (/\.(tsx|ts|jsx|js|json)$/.test(entry.name)) {
         if (fs.statSync(full).mtimeMs > indexMtime) return true;
       }
@@ -185,10 +192,10 @@ function isIndexStale() {
     return false;
   }
 
-  return checkStaleDir(SRC_DIR);
+  return checkStaleDir(REPO_ROOT);
 }
 
-// CLI Sorgu Arayüzü
+// CLI Query Interface
 function queryI18n(searchTerm) {
   let indexData;
   if (isIndexStale()) {
@@ -200,59 +207,59 @@ function queryI18n(searchTerm) {
   }
 
   if (!searchTerm || !searchTerm.trim()) {
-    console.log(`ℹ️ Toplam ${indexData.totalKeys} i18n anahtarı indekslenmiş.`);
-    console.log('Kullanım: node i18n-indexer.js query <aranacak_kelime_veya_anahtar>');
+    console.log(`ℹ️ ${indexData.totalKeys} i18n keys indexed in total. Sources: ${(indexData.scopes || []).join(', ')}`);
+    console.log('Usage: node i18n-indexer.js query <text_or_key_to_search>');
     return;
   }
 
   const normQuery = normalizeText(searchTerm);
   const results = [];
 
-  for (const [key, data] of Object.entries(indexData.translations)) {
-    const normKey = normalizeText(key);
+  for (const [scopedKey, data] of Object.entries(indexData.translations)) {
+    const normKey = normalizeText(data.key || scopedKey);
     let matched = false;
     let matchField = '';
 
-    if (normKey.includes(normQuery)) {
+    if (normKey.includes(normQuery) || normalizeText(scopedKey).includes(normQuery)) {
       matched = true;
-      matchField = `anahtar (${key})`;
+      matchField = `key (${scopedKey})`;
     } else {
       for (const [lang, val] of Object.entries(data.values)) {
         if (normalizeText(val).includes(normQuery)) {
           matched = true;
-          matchField = `${lang.toUpperCase()} değeri ("${val}")`;
+          matchField = `${lang} value ("${val}")`;
           break;
         }
       }
     }
 
     if (matched) {
-      results.push({ key, data, matchField });
+      results.push({ scopedKey, data, matchField });
     }
   }
 
   if (results.length === 0) {
-    console.log(`❌ "${searchTerm}" için eşleşen i18n anahtarı veya çeviri bulunamadı.`);
+    console.log(`❌ No matching i18n key or translation found for "${searchTerm}".`);
     return;
   }
 
-  console.log(`\n🔍 "${searchTerm}" için ${results.length} eşleşme bulundu:\n`);
-  results.slice(0, 10).forEach(({ key, data, matchField }) => {
+  console.log(`\n🔍 ${results.length} match(es) found for "${searchTerm}":\n`);
+  results.slice(0, 10).forEach(({ scopedKey, data, matchField }) => {
     console.log(`────────────────────────────────────────────────────────`);
-    console.log(`🔑 Anahtar: \x1b[36m${key}\x1b[0m  (Eşleşme: ${matchField})`);
-    
-    const trVal = data.values['tr'] ? `🇹🇷 TR: "${data.values['tr']}"` : '';
-    const enVal = data.values['en'] ? `🇬🇧 EN: "${data.values['en']}"` : '';
+    console.log(`🔑 Key: \x1b[36m${scopedKey}\x1b[0m  (Match: ${matchField})`);
+
+    const trVal = data.values[`${data.scope}:tr`] ? `🇹🇷 TR: "${data.values[`${data.scope}:tr`]}"` : '';
+    const enVal = data.values[`${data.scope}:en`] ? `🇬🇧 EN: "${data.values[`${data.scope}:en`]}"` : '';
     if (trVal) console.log(`   ${trVal}`);
     if (enVal) console.log(`   ${enVal}`);
 
     if (data.usedIn && data.usedIn.length > 0) {
-      console.log(`   📄 Kullanılan Dosyalar (${data.usedIn.length}):`);
+      console.log(`   📄 Used in files (${data.usedIn.length}):`);
       data.usedIn.forEach(u => {
         console.log(`      • \x1b[32m${u.file}:${u.lines.join(',')}\x1b[0m`);
       });
     } else {
-      console.log(`   ⚪ Kod içinde doğrudan kullanım tespit edilmedi.`);
+      console.log(`   ⚪ No direct usage found in code.`);
     }
   });
   console.log(`────────────────────────────────────────────────────────\n`);
@@ -264,29 +271,32 @@ if (require.main === module) {
 
   if (command === 'help' || command === '--help' || command === '-h') {
     console.log(`
-🌐 i18n-indexer.js — Çeviri Anahtarı & Metin Arama
+🌐 i18n-indexer.js — Translation Key & Text Search
 
-Kullanım:
-  node .agents/repo-intelligence-layer/scripts/i18n-indexer.js [komut] [argüman]
+Usage:
+  node .agents/repo-intelligence-layer/scripts/i18n-indexer.js [command] [argument]
 
-Komutlar:
-  query <metin>    Türkçe veya İngilizce metinle / anahtar ismiyle ters arama
-  build            i18n indeksini (i18n_index.json) yeniden oluşturur
-  help, -h         Bu yardım metnini gösterir
+Commands:
+  query <text>     Reverse search by translated text or key name
+  build            Rebuild the i18n index (i18n_index.json)
+  help, -h         Show this help text
+
+Supported sources (auto-discovered): src/i18n/locales/*.json, translations/*.json,
+*/app/translations/*.tsx (export default {...})
 `);
     process.exit(0);
   } else if (command === 'build' || command === 'index') {
-    console.log('⚡ i18n İndeksi oluşturuluyor...');
+    console.log('⚡ Building the i18n index...');
     const res = buildI18nIndex();
     if (res) {
-      console.log(`✅ ${res.indexData.totalKeys} anahtar, ${res.indexData.totalFilesScanned} dosya ${res.elapsed}ms içinde indekslendi.`);
-      console.log(`📁 Kayıt yeri: ${OUTPUT_INDEX_PATH}`);
+      console.log(`✅ Indexed ${res.indexData.totalKeys} keys across ${res.indexData.totalFilesScanned} files in ${res.elapsed}ms. Sources: ${res.indexData.scopes.join(', ')}`);
+      console.log(`📁 Saved to: ${OUTPUT_INDEX_PATH}`);
     }
   } else if (command === 'query' || command === 'find') {
     const queryTerm = args.slice(1).join(' ');
     queryI18n(queryTerm);
   } else {
-    // Direkt terim arandıysa
+    // A bare term may have been passed directly
     queryI18n(args.join(' '));
   }
 }
