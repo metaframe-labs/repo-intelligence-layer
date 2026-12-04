@@ -89,7 +89,7 @@ The MCP server also sends the same guidance to clients that support server instr
 ## Architecture & Subsystems
 
 ```
-                          source files (*.ts / *.tsx)
+                          source files (*.ts / *.tsx / *.js / *.jsx)
                                       │
                                       ▼
                        lib/watcher.js (headless indexer, optional)
@@ -222,6 +222,7 @@ repo-intel watch --provider lmstudio --model <model-id>
 - With `--no-llm`, dependencies, dependents, impact, routes, and entities are all available. Only the file summaries are empty, so `kg query` cannot match on them.
 - A later run without `--no-llm` adds the missing summaries. A file that changes and is re-indexed without a model keeps its previous summary until a later run regenerates it.
 - Failed summaries are retried: on the next `--once` run, or with increasing delays (30 seconds up to 10 minutes) in watch mode. If the provider fails three times in a row, the rest of the changes are indexed without summaries. A model that returns unusable output three times for a file is not asked again until the file or the model changes.
+- The graph covers `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, and `.cjs` files. JavaScript in dot files and dot folders and minified bundles are left out. With a model, every covered file gets a summary.
 - Dependencies are read from the TypeScript AST: `import`, `export ... from`, `import()`, `require()`, and `import()` types. Specifiers built from variables are not resolved.
 - After upgrading the package, run the indexer once: graphs built by an older analyzer are refreshed, and existing summaries are kept.
 - Deleted and moved files are removed from the graph. When files are added or removed, the structure of the others is re-read (without model calls) so that imports resolve correctly.

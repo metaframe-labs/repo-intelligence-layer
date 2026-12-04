@@ -90,3 +90,29 @@ test('moved, deleted, and emptied files leave the graph', async (t) => {
   assert.equal(project.exists('ai-reports/src/util'), false);
   assert.equal(project.exists('ai-reports/i18n_index.json'), true, 'other reports are left alone');
 });
+
+test('JavaScript files are part of the graph, without bundles or tool configuration', async (t) => {
+  const project = createProject(t, {
+    'src/app.tsx': 'import Logo from "./Logo";\nimport { run } from "./run";\nimport { both } from "./both.js";\nimport { dir } from "./dir";',
+    'src/Logo.js': 'export default () => <Image source={require("./icon")} />;',
+    'src/icon.jsx': 'export default 1;',
+    'src/run.js': 'const x = require("./both");\nmodule.exports = { run: x };',
+    'src/both.ts': 'export const both = 1;',
+    'src/both.js': 'export const both = 1;',
+    'src/dir/index.js': 'export const dir = 1;',
+    'config.cjs': 'module.exports = {};',
+    '.eslintrc.js': 'module.exports = {};',
+    '.tool/run.js': 'module.exports = {};',
+    'public/lib.min.js': 'var a=1;',
+    'public/bundle.js': 'var a=1;'.repeat(10000),
+  });
+  await index(project);
+
+  const nodes = project.nodes();
+  assert.deepEqual(Object.keys(nodes).sort(), ['config.cjs', 'src/Logo.js', 'src/app.tsx', 'src/both.js', 'src/both.ts', 'src/dir/index.js', 'src/icon.jsx', 'src/run.js']);
+  assert.deepEqual(importers(project, 'src/Logo.js'), ['src/app.tsx']);
+  assert.deepEqual(importers(project, 'src/icon.jsx'), ['src/Logo.js'], 'JSX in a .js file is parsed');
+  assert.deepEqual(importers(project, 'src/dir/index.js'), ['src/app.tsx']);
+  assert.deepEqual(importers(project, 'src/both.ts'), ['src/app.tsx', 'src/run.js'], 'TypeScript wins over a JavaScript twin');
+  assert.equal(project.json('ai-reports/src/Logo.js.json').objective.language, 'JavaScript');
+});
