@@ -169,7 +169,7 @@ If an `app/` directory exists (in the repo root or any sub-app), it's read as Ex
 - `tree` — Hierarchical route/file tree.
 - `map` — Full route roster with caller counts.
 - `screen <route>` — Detailed identity (file, dynamic params, callers).
-- `callers <route>` — Every `router.push/replace/navigate()` or `<Link href>` call site, plus legacy `navigation.navigate()`.
+- `callers <route>` — Every `router.push/replace/navigate()`, `<Link href>` or `<Redirect href>` call site, plus legacy `navigation.navigate()`. Targets are read from the syntax tree, including `(group)` paths, `{ pathname }` objects, ternaries and template strings. A call only matches screens of its own app; packages built on another router (React Router, Next.js, Vue Router) are ignored. Targets held in variables or config objects are not followed.
 - `params <route>` — Expected route params (from dynamic segments + usage scan).
 
 ### 5. `supabase` (`supabase_mapper`) — Schema, Table & RPC Mapper

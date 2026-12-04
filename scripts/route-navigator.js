@@ -20,6 +20,7 @@
 const fs = require('fs');
 const path = require('path');
 const detect = require('../lib/detect');
+const { findNavigationCalls, resolveTarget, createScopeResolver } = require('../lib/navigation');
 
 const REPO_ROOT = process.cwd();
 const ROUTE_CACHE = path.join(REPO_ROOT, 'ai-reports', 'route_map.json');
@@ -83,60 +84,16 @@ function fileToRouteInfo(appDir, absFile, scope) {
   };
 }
 
-// ─── Find navigate/push/replace/<Link href> calls across the whole repo ────
+// ─── Find navigation calls across the whole repo ───────────────────────────
 function parseNavigationCalls(allFiles) {
   const callers = []; // { targetRaw, callerFile, line, kind }
-  const callRegexes = [
-    { kind: 'router.push', re: /router\.push\(\s*(['"`])([^'"`]+)\1/g },
-    { kind: 'router.replace', re: /router\.replace\(\s*(['"`])([^'"`]+)\1/g },
-    { kind: 'router.navigate', re: /router\.navigate\(\s*(['"`])([^'"`]+)\1/g },
-    { kind: 'navigation.navigate', re: /navigation\.navigate\(\s*(['"`])([^'"`]+)\1/g },
-    { kind: 'Link href', re: /<Link\s+[^>]*?href=\{?\s*(['"`])([^'"`]+)\1/g },
-  ];
-
   for (const absPath of allFiles) {
-    const rel = relPath(absPath);
     let content;
     try { content = fs.readFileSync(absPath, 'utf8'); } catch { continue; }
-    const lines = content.split('\n');
-
-    lines.forEach((line, idx) => {
-      for (const { kind, re } of callRegexes) {
-        re.lastIndex = 0;
-        let m;
-        while ((m = re.exec(line)) !== null) {
-          callers.push({ targetRaw: m[2], callerFile: rel, line: idx + 1, kind });
-        }
-      }
-      // Dynamic push via template literal: router.push(`/note/${id}`)
-      const tmplMatch = line.match(/router\.(push|replace|navigate)\(\s*`([^`]+)`/);
-      if (tmplMatch) {
-        callers.push({ targetRaw: tmplMatch[2], callerFile: rel, line: idx + 1, kind: `router.${tmplMatch[1]} (template)` });
-      }
-    });
+    const callerFile = relPath(absPath);
+    callers.push(...findNavigationCalls(callerFile, content).map((call) => ({ ...call, callerFile })));
   }
   return callers;
-}
-
-// Match a route pattern (e.g. /note/[id]) against a call target (e.g. /note/42 or /note/${id}).
-function matchesRoute(routePath, targetRaw) {
-  if (!targetRaw) return false;
-  const target = targetRaw.split('?')[0].replace(/\/$/, '') || '/';
-  const pattern = routePath.replace(/\/$/, '') || '/';
-  const regexSrc = '^' + pattern
-    .split('/')
-    .map(seg => {
-      if (/^\[\.\.\..+\]$/.test(seg)) return '.*';
-      if (/^\[.+\]$/.test(seg)) return '[^/]+';
-      return seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    })
-    .join('/') + '$';
-  const normalizedTarget = target.replace(/\$\{[^}]+\}/g, '__DYNAMIC__');
-  try {
-    return new RegExp(regexSrc).test(normalizedTarget) || new RegExp(regexSrc.replace(/\[\^\/\]\+/g, '__DYNAMIC__')).test(normalizedTarget);
-  } catch {
-    return false;
-  }
 }
 
 // ─── Extract a screen's expected params (from its file name + usage scan) ──
@@ -286,23 +243,20 @@ function buildRouteMap() {
   const layouts = screens.filter(s => s.isLayout);
   const helpers = screens.filter(s => s.isNonRouteHelper && !s.isLayout);
 
-  const allRepoFiles = walkFiles(REPO_ROOT);
-  const navCalls = parseNavigationCalls(allRepoFiles);
-
-  const callerMap = {}; // routePath -> [{targetRaw, callerFile, line, kind}]
-  for (const screen of realScreens) {
-    callerMap[screen.routePath] = navCalls.filter(c => matchesRoute(screen.routePath, c.targetRaw));
-  }
+  const scopes = roots.map(r => r.scope);
+  const scopesFor = createScopeResolver(REPO_ROOT, scopes);
+  for (const screen of realScreens) screen.callers = [];
 
   // Calls that don't match any known route (dynamic/unresolvable targets)
-  const matchedTargets = new Set();
-  for (const list of Object.values(callerMap)) for (const c of list) matchedTargets.add(`${c.callerFile}:${c.line}`);
-  const unmatchedCalls = navCalls.filter(c => !matchedTargets.has(`${c.callerFile}:${c.line}`));
-
-  for (const screen of realScreens) {
-    screen.callers = callerMap[screen.routePath] || [];
-    screen.params = parseScreenParams(screen);
+  const unmatchedCalls = [];
+  for (const call of parseNavigationCalls(walkFiles(REPO_ROOT))) {
+    const visible = scopesFor(call.callerFile);
+    if (!visible.length) continue; // belongs to an app with a different router
+    const targets = resolveTarget(realScreens.filter(s => visible.includes(s.scope)), call.targetRaw);
+    if (!targets.length) unmatchedCalls.push(call);
+    for (const screen of targets) screen.callers.push(call);
   }
+  for (const screen of realScreens) screen.params = parseScreenParams(screen);
 
   const result = {
     mode: 'expo-router',
@@ -322,18 +276,9 @@ function buildRouteMap() {
   return result;
 }
 
+// Always rebuilt: callers live anywhere in the repo, so no cheap check can tell
+// whether a saved map is current. ai-reports/route_map.json is output only.
 function loadOrBuild() {
-  if (fs.existsSync(ROUTE_CACHE)) {
-    const cacheStat = fs.statSync(ROUTE_CACHE);
-    const roots = discoverAppRoots();
-    const entryFile = roots.length === 0 ? detect.discoverReactNavigationEntry(REPO_ROOT) : null;
-    const anyNewer = roots.length > 0
-      ? roots.some(({ dir }) => walkFiles(dir).some(f => fs.statSync(f).mtimeMs > cacheStat.mtimeMs))
-      : (entryFile ? fs.statSync(entryFile).mtimeMs > cacheStat.mtimeMs : true);
-    if (!anyNewer) {
-      try { return JSON.parse(fs.readFileSync(ROUTE_CACHE, 'utf8')); } catch {}
-    }
-  }
   return buildRouteMap();
 }
 
@@ -392,14 +337,17 @@ function printScreen(data, name) {
 }
 
 function printCallers(data, name) {
-  const screen = findScreen(data, name);
-  const routePath = screen ? screen.routePath : name;
-  const callers = screen ? screen.callers : data.screens.find(s => s.routePath === name)?.callers || [];
-  if (!callers || callers.length === 0) {
-    console.log(`\x1b[33mNo navigate call found for "${routePath}".\x1b[0m`);
-  } else {
-    console.log(`\n\x1b[1mCalls that navigate to "${routePath}" (${callers.length}):\x1b[0m\n`);
-    for (const c of callers) {
+  const found = findScreen(data, name);
+  // Several apps may have a screen at the same path; report each separately.
+  const screens = found ? data.screens.filter(s => s.routePath === found.routePath) : [];
+  const called = screens.filter(s => s.callers.length);
+  if (!called.length) {
+    console.log(`\x1b[33mNo navigate call found for "${found ? found.routePath : name}".\x1b[0m`);
+  }
+  for (const screen of called) {
+    const scope = screens.length > 1 ? ` in ${screen.scope} (${screen.file})` : '';
+    console.log(`\n\x1b[1mCalls that navigate to "${screen.routePath}"${scope} (${screen.callers.length}):\x1b[0m\n`);
+    for (const c of screen.callers) {
       console.log(`  \x1b[32m${c.callerFile}:${c.line}\x1b[0m  \x1b[90m${c.kind}("${c.targetRaw}")\x1b[0m`);
     }
   }
