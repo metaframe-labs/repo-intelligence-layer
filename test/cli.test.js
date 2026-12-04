@@ -36,3 +36,25 @@ test('the package follows its own zero-emoji rule', () => {
     .filter(Boolean));
   assert.deepEqual(offenders, []);
 });
+
+test('the package passes its own code health errors', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const { auditCodeHealth } = require('../scripts/code-health');
+  const root = path.join(__dirname, '..');
+  const files = ['mcp-server.js', ...['bin', 'lib', 'scripts'].flatMap((dir) =>
+    fs.readdirSync(path.join(root, dir)).map((name) => dir + '/' + name))];
+
+  const errors = files.flatMap((file) => auditCodeHealth(path.join(root, file))
+    .filter((issue) => issue.severity === 'ERROR')
+    .map((issue) => file + ':' + issue.line + ' ' + issue.rule));
+  assert.deepEqual(errors, []);
+});
+
+test('blast full reports a totals line for each audit', async (t) => {
+  const project = createProject(t, { 'src/app.ts': 'export const title = "Hello \u{1F600}";\nexport const color = "#ff0000";\n' });
+  const run = await project.cli(['blast', 'full']);
+  assert.equal(run.code, 0, run.output);
+  assert.match(run.output, /\[THEME\][^\n]*\n[^\n]*\n\s+TOTAL/);
+  assert.match(run.output, /\[EMOJI\][^\n]*\n[^\n]*\n\s+TOTAL/);
+});

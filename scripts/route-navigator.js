@@ -192,6 +192,16 @@ function parseReactNavigationParams(screen) {
   return [...params];
 }
 
+// The saved map is a convenience copy, so a failure to write it is not fatal.
+function saveRouteMap(data) {
+  try {
+    fs.mkdirSync(path.dirname(ROUTE_CACHE), { recursive: true });
+    fs.writeFileSync(ROUTE_CACHE, JSON.stringify(data, null, 2), 'utf8');
+  } catch (e) {
+    console.error(`[WARN] Could not write ${relPath(ROUTE_CACHE)}: ${e.message}`);
+  }
+}
+
 function buildReactNavigationRouteMap(entryFile) {
   const screens = parseReactNavigationScreens(entryFile, 'root');
   const allRepoFiles = walkFiles(REPO_ROOT);
@@ -215,10 +225,7 @@ function buildReactNavigationRouteMap(entryFile) {
     helpers: [],
     unmatchedCalls,
   };
-  try {
-    if (!fs.existsSync(path.dirname(ROUTE_CACHE))) fs.mkdirSync(path.dirname(ROUTE_CACHE), { recursive: true });
-    fs.writeFileSync(ROUTE_CACHE, JSON.stringify(result, null, 2), 'utf8');
-  } catch {}
+  saveRouteMap(result);
   return result;
 }
 
@@ -281,10 +288,7 @@ function buildRouteMap() {
     unmatchedCalls,
   };
 
-  try {
-    if (!fs.existsSync(path.dirname(ROUTE_CACHE))) fs.mkdirSync(path.dirname(ROUTE_CACHE), { recursive: true });
-    fs.writeFileSync(ROUTE_CACHE, JSON.stringify(result, null, 2), 'utf8');
-  } catch {}
+  saveRouteMap(result);
 
   return result;
 }

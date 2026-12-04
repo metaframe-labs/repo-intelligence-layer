@@ -360,31 +360,30 @@ function getChangedFiles() {
 
 // ─── Full Project Audit ────────────────────────────────────────────────────────
 
+// Prints the totals line of another audit's project-wide summary.
+function printAuditSummary(label, script) {
+  console.log(`\n\x1b[1m[${label}] Project-Wide Summary\x1b[0m`);
+  console.log('─'.repeat(60));
+  let output;
+  try {
+    output = execFileSync(process.execPath, [path.join(SCRIPTS_DIR, script), 'summary'], { ...GIT_OPTIONS, maxBuffer: 64 * 1024 * 1024 });
+  } catch (e) {
+    console.log(`  \x1b[33m[WARN] Summary unavailable: ${e.message.split('\n')[0]}\x1b[0m`);
+    return;
+  }
+  const lines = output.split('\n').filter(l => l.trim());
+  // A clean project prints a single verdict instead of a table.
+  console.log('  ' + (lines.find(l => l.includes('TOTAL ')) || lines[lines.length - 1] || '').trim());
+}
+
 function runFullAudit() {
   console.log('\n\x1b[1m FULL PROJECT AUDIT\x1b[0m\n');
 
   // TSC
   const tsc = runTsc();
 
-  // Theme summary
-  console.log('\n\x1b[1m[THEME] Project-Wide Summary\x1b[0m');
-  console.log('─'.repeat(60));
-  const { execSync: exec2 } = require('child_process');
-  try {
-    const out = exec2(`node "${path.join(SCRIPTS_DIR, 'theme-audit.js')}" summary`, { cwd: REPO_ROOT, encoding: 'utf8' });
-    // Show only the last line
-    const summaryLine = out.split('\n').filter(l => l.includes('TOTAL')).pop() || '';
-    console.log('  ' + summaryLine.trim());
-  } catch {}
-
-  // Emoji summary
-  console.log('\n\x1b[1m[EMOJI] Project-Wide Summary\x1b[0m');
-  console.log('─'.repeat(60));
-  try {
-    const out = exec2(`node "${path.join(SCRIPTS_DIR, 'emoji-linter.js')}" summary`, { cwd: REPO_ROOT, encoding: 'utf8' });
-    const summaryLine = out.split('\n').filter(l => l.includes('TOTAL')).pop() || '';
-    console.log('  ' + summaryLine.trim());
-  } catch {}
+  printAuditSummary('THEME', 'theme-audit.js');
+  printAuditSummary('EMOJI', 'emoji-linter.js');
 
   console.log('\n' + '═'.repeat(60));
   console.log(`  TypeScript: ${tsc.skipped ? `\x1b[90m[SKIP] ${tsc.reason}\x1b[0m` : tsc.passed ? '\x1b[32m[OK] Clean\x1b[0m' : `\x1b[31m[FAIL] ${tsc.errors.length} error(s)\x1b[0m`}`);

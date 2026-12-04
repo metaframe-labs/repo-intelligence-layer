@@ -246,16 +246,22 @@ function buildMap() {
   };
 
   try {
-    if (!fs.existsSync(path.dirname(CACHE_PATH))) fs.mkdirSync(path.dirname(CACHE_PATH), { recursive: true });
+    fs.mkdirSync(path.dirname(CACHE_PATH), { recursive: true });
     fs.writeFileSync(CACHE_PATH, JSON.stringify(result, null, 2), 'utf8');
-  } catch {}
+  } catch (e) {
+    console.error(`[WARN] Could not write ${CACHE_PATH}: ${e.message}`);
+  }
 
   return result;
 }
 
 function loadOrBuild() {
   if (fs.existsSync(CACHE_PATH)) {
-    try { return JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8')); } catch {}
+    try {
+      return JSON.parse(fs.readFileSync(CACHE_PATH, 'utf8'));
+    } catch (e) {
+      console.error(`[WARN] Ignoring an unreadable ${CACHE_PATH}: ${e.message}`);
+    }
   }
   return buildMap();
 }
