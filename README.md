@@ -186,14 +186,17 @@ Auto-detects `translations/*.json`, `src/i18n/locales/*.json`, `locales/<lang>/t
 
 ## Optional: Knowledge-Graph Indexer
 
-`kg`/`blast`'s `impact` rely on `ai-reports/knowledge_graph.json`. Build and refresh it with the headless indexer, which runs on Node.js and needs an [LLM provider](#provider--model-selection) (default: a local [Ollama](https://ollama.com) server):
+`kg`/`blast`'s `impact` rely on `ai-reports/knowledge_graph.json`. Build and refresh it with the headless indexer, which runs on Node.js. A model is optional: it only adds a one-line summary per file, using the selected [LLM provider](#provider--model-selection) (default: a local [Ollama](https://ollama.com) server).
 
 ```bash
+repo-intel watch --once --no-llm   # structure only: no model, no API key, no network
 repo-intel watch --once     # index new and changed files, then exit (CI, hooks, agents)
 repo-intel watch            # keep indexing as files change
 repo-intel watch --provider lmstudio --model <model-id>
 ```
 
+- With `--no-llm`, dependencies, dependents, impact, routes, and entities are all available. Only the file summaries are empty, so `kg query` cannot match on them.
+- A later run without `--no-llm` adds the missing summaries. A file that changes and is re-indexed with `--no-llm` loses its old summary until then.
 - Incremental: only new or changed files are re-analyzed (content-hash based).
 - Progress is logged to stderr. No server is started and no port is opened.
 - Everything else in this package works without it — the indexer only feeds the graph-dependent commands.

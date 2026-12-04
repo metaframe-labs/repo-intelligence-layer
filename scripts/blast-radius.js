@@ -63,7 +63,7 @@ function getBlastRadius(targetRel) {
   console.log('─'.repeat(60));
 
   if (!fs.existsSync(GRAPH_PATH)) {
-    console.log('  \x1b[33m⚠ knowledge_graph.json not found. Build it first: repo-intel watch --once\x1b[0m');
+    console.log('  \x1b[33m⚠ knowledge_graph.json not found. Build it first: repo-intel watch --once --no-llm\x1b[0m');
     return { passed: true, direct: [], indirect: [], total: 0 };
   }
 
