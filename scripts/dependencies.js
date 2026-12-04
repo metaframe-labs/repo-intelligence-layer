@@ -18,6 +18,7 @@ const { resolveEmbedConfig, embedText } = require('../lib/llm');
 const { execFileSync } = require('child_process');
 const detect = require('../lib/detect');
 const { findModuleReferences } = require('../lib/imports');
+const { findOutdatedFiles } = require('../lib/watcher');
 
 const REPO_ROOT = process.cwd();
 // stderr is discarded: outside a Git repository these lookups simply yield nothing.
@@ -88,18 +89,6 @@ function formatAge(ms) {
   return `${Math.floor(diffMin / 60 / 24)} days ago`;
 }
 
-function findStaleFiles(generatedAtMs) {
-  const stale = [];
-  for (const dir of detect.discoverSourceDirs(REPO_ROOT)) {
-    for (const full of detect.walkFiles(dir)) {
-      if (fs.statSync(full).mtimeMs > generatedAtMs) {
-        stale.push(detect.relPath(REPO_ROOT, full));
-      }
-    }
-  }
-  return stale;
-}
-
 function printFreshnessBanner(graph) {
   const generatedAtMs = graph.generatedAt ? new Date(graph.generatedAt).getTime() : null;
   if (!generatedAtMs) {
@@ -107,10 +96,10 @@ function printFreshnessBanner(graph) {
     return;
   }
   console.log(`Graph date: ${formatDate(generatedAtMs)} (${formatAge(generatedAtMs)})`);
-  const stale = findStaleFiles(generatedAtMs);
+  const stale = findOutdatedFiles(REPO_ROOT, graph.nodes);
   if (stale.length > 0) {
     const preview = stale.slice(0, 5).join(', ') + (stale.length > 5 ? `, +${stale.length - 5} more` : '');
-    console.log(`[WARN] ${stale.length} file(s) have changed since this date: ${preview}`);
+    console.log(`[WARN] ${stale.length} file(s) differ from the graph: ${preview}`);
     console.log('   Results touching these files may be stale — refresh with: repo-intel watch --once --no-llm');
   }
   console.log('');
@@ -252,7 +241,8 @@ function nodeRenders(node, componentName) {
 
 // BFS over importedBy edges — every file that depends on `start`, directly or transitively.
 function transitiveDependents(graph, start) {
-  const seen = new Set();
+  // The file itself is marked as seen, so an import cycle never counts it as affected.
+  const seen = new Set([start]);
   const queue = [start];
   while (queue.length) {
     const cur = queue.shift();
@@ -265,6 +255,7 @@ function transitiveDependents(graph, start) {
       }
     }
   }
+  seen.delete(start);
   return seen;
 }
 

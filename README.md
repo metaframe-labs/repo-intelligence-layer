@@ -1,6 +1,6 @@
 # @metaframelabs/repo-intelligence
 
-**Not just another dependency graph.** A zero-config semantic knowledge & closed-loop verification layer over React Native / Expo / TypeScript codebases, exposed as both an **MCP server** and a **headless CLI** — so coding agents (Claude Code, Cursor, Gemini CLI, and similar) can navigate, reason, and act with architectural certainty without repeatedly burning tens of thousands of tokens reading raw source files.
+**Not just another dependency graph.** A zero-config semantic knowledge & closed-loop verification layer over React Native / Expo / TypeScript codebases, exposed as both an **MCP server** and a **headless CLI** — so coding agents (Claude Code, Cursor, Gemini CLI, and similar) get repeatable answers about imports, impact, routes, translations, and Supabase usage, derived from the code structure instead of ad hoc text searches.
 
 Instead of consuming raw files, agents query compact semantic metadata and run deterministic guardrails — dramatically reducing context usage while preserving architectural integrity.
 
@@ -176,6 +176,7 @@ If an `app/` directory exists (in the repo root or any sub-app), it's read as Ex
 Scans `.from('table')` / `.rpc('function')` call sites across all auto-detected source dirs, linking them with `supabase/migrations/*.sql`:
 - `map`, `table <name>`, `who <name>`, `rpc`, `migrations`, `types [service]`, `rebuild`.
 - Every query rescans the project, so the answer reflects the current code. `ai-reports/supabase_map.json` is a copy of the last result.
+- Limits: only supabase-js calls are detected. Requests made directly against the REST API (`/rest/v1/<table>`) and files under top-level `scripts/` folders are not included; search for those separately.
 - Returns an empty map if the project doesn't use Supabase — that's expected, not an error.
 
 ### 6. `theme` (`theme_audit`) — Design Token & Single-Theme Enforcer

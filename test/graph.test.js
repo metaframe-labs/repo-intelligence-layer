@@ -132,3 +132,31 @@ test('search results stay short while the file view lists every name', async (t)
   assert.match(file, /Entities\s+26 \(listed below\)/);
   for (const name of names) assert.match(file, new RegExp('\\b' + name + '\\b'));
 });
+
+test('impact never counts a file as affected by itself', async (t) => {
+  const project = createProject(t, {
+    'src/a.ts': 'import { b } from "./b";\nexport const a = 1;',
+    'src/b.ts': 'import { a } from "./a";\nexport const b = 2;',
+  });
+  await index(project);
+  assert.match((await project.cli(['kg', 'impact', 'src/a.ts'])).output, /1 file\(s\) affected/);
+});
+
+test('the freshness warning follows content, not modification times', async (t) => {
+  const fs = require('fs');
+  const project = createProject(t, { 'src/a.ts': 'export const a = 1;', 'src/b.ts': 'export const b = 2;', 'src/empty.ts': '' });
+  await index(project);
+  const query = async () => (await project.cli(['kg', 'file', 'src/a.ts'])).output;
+
+  const later = new Date(Date.now() + 60000);
+  fs.utimesSync(project.path('src/a.ts'), later, later);
+  assert.doesNotMatch(await query(), /differ from the graph/);
+
+  project.write('src/a.ts', 'export const a = 3;');
+  project.write('src/new.ts', 'export const c = 1;');
+  project.remove('src/b.ts');
+  assert.match(await query(), /3 file\(s\) differ from the graph/);
+
+  await index(project);
+  assert.doesNotMatch(await query(), /differ from the graph/);
+});
