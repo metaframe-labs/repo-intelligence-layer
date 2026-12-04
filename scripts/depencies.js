@@ -10,18 +10,17 @@
 //   node scripts/dependencies.js style <Component>    most-used "name" prop values on <Component> (icon sets etc.)
 //   node scripts/dependencies.js impact <path>        transitive dependents + risk level (LOW/MEDIUM/HIGH)
 //   node scripts/dependencies.js change <path>         only the screens (routes) affected if <path> changes
-//   node scripts/dependencies.js similar <path>        most similar files (Ollama embeddings if available, else word-based fallback)
+//   node scripts/dependencies.js similar <path>        most similar files (provider embeddings if available, else word-based fallback)
 
 const fs = require('fs');
 const path = require('path');
+const { resolveEmbedConfig, embedText } = require('../lib/llm');
 const { execFileSync } = require('child_process');
 const detect = require('../lib/detect');
 
 const REPO_ROOT = process.cwd();
 const GRAPH_PATH = path.join(REPO_ROOT, 'ai-reports', 'knowledge_graph.json');
 const EMBED_CACHE_PATH = path.join(REPO_ROOT, 'ai-reports', 'embeddings_cache.json');
-const OLLAMA_HOST = (process.env.OLLAMA_HOST || 'http://localhost:11434').replace(/\/$/, '');
-const OLLAMA_EMBED_MODEL = process.env.OLLAMA_EMBED_MODEL || 'nomic-embed-text';
 
 function loadGraph() {
   if (!fs.existsSync(GRAPH_PATH)) {
@@ -511,18 +510,6 @@ function saveEmbedCache(cache) {
   fs.writeFileSync(EMBED_CACHE_PATH, JSON.stringify(cache));
 }
 
-async function fetchOllamaEmbedding(text) {
-  const res = await fetch(`${OLLAMA_HOST}/api/embeddings`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: OLLAMA_EMBED_MODEL, prompt: text }),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = await res.json();
-  if (!data.embedding) throw new Error(data.error || 'empty embedding returned');
-  return data.embedding;
-}
-
 function cosineSim(a, b) {
   let dot = 0, na = 0, nb = 0;
   for (let i = 0; i < a.length; i++) {
@@ -533,7 +520,7 @@ function cosineSim(a, b) {
   return dot / (Math.sqrt(na) * Math.sqrt(nb) || 1);
 }
 
-// Fallback when no Ollama embedding model is available: plain bag-of-words cosine similarity.
+// Fallback when no embedding model is available: plain bag-of-words cosine similarity.
 function tokenize(text) {
   return text.toLowerCase().match(/[a-z0-9]+/gi) || [];
 }
@@ -568,23 +555,27 @@ async function cmdSimilar(filePath) {
   let usedEmbeddings = true;
 
   try {
-    const targetHash = targetNode.identity && targetNode.identity.fileHash;
+    const embedConfig = resolveEmbedConfig(REPO_ROOT);
+    // Vectors from different models are not comparable, so the cache is keyed by model too.
+    const cacheTag = `${embedConfig.provider}:${embedConfig.model}`;
+    const cacheHash = (node) => `${cacheTag}:${node.identity && node.identity.fileHash}`;
+    const targetHash = cacheHash(targetNode);
     const cached = cache[filePath];
-    const targetVec = cached && cached.hash === targetHash ? cached.vec : await fetchOllamaEmbedding(nodeSimilarityText(filePath, targetNode));
+    const targetVec = cached && cached.hash === targetHash ? cached.vec : await embedText(embedConfig, nodeSimilarityText(filePath, targetNode));
     cache[filePath] = { hash: targetHash, vec: targetVec };
 
     for (const [p, node] of others) {
-      const hash = node.identity && node.identity.fileHash;
+      const hash = cacheHash(node);
       const c = cache[p];
-      const vec = c && c.hash === hash ? c.vec : await fetchOllamaEmbedding(nodeSimilarityText(p, node));
+      const vec = c && c.hash === hash ? c.vec : await embedText(embedConfig, nodeSimilarityText(p, node));
       cache[p] = { hash, vec };
       scores.push([p, cosineSim(targetVec, vec)]);
     }
     saveEmbedCache(cache);
   } catch (err) {
     usedEmbeddings = false;
-    console.log(`⚠️  Could not reach the Ollama embedding service (${err.message}). Falling back to word-based similarity.`);
-    console.log(`   For real embeddings: run Ollama with "OLLAMA_ORIGINS=* ollama serve", pull an embedding-capable model, and set the OLLAMA_EMBED_MODEL env var (e.g. nomic-embed-text).\n`);
+    console.log(`⚠️  Embeddings are unavailable (${err.message}). Falling back to word-based similarity.`);
+    console.log(`   To enable embeddings, check the active selection with: repo-intel config show\n`);
     const targetVec = bowVector(nodeSimilarityText(filePath, targetNode));
     for (const [p, node] of others) {
       scores.push([p, cosineSimSparse(targetVec, bowVector(nodeSimilarityText(p, node)))]);

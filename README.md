@@ -1,6 +1,6 @@
 # @metaframelabs/repo-intelligence
 
-**Not just another dependency graph.** A zero-config semantic knowledge & closed-loop verification layer over React Native / Expo / TypeScript codebases, exposed as both an **MCP server** and a **CLI** — so coding agents (Claude Code, Cursor, Gemini CLI, and similar) can navigate, reason, and act with architectural certainty without repeatedly burning tens of thousands of tokens reading raw source files.
+**Not just another dependency graph.** A zero-config semantic knowledge & closed-loop verification layer over React Native / Expo / TypeScript codebases, exposed as both an **MCP server** and a **headless CLI** — so coding agents (Claude Code, Cursor, Gemini CLI, and similar) can navigate, reason, and act with architectural certainty without repeatedly burning tens of thousands of tokens reading raw source files.
 
 Instead of consuming raw files, agents query compact semantic metadata and run deterministic guardrails — dramatically reducing context usage while preserving architectural integrity.
 
@@ -15,10 +15,10 @@ Instead of consuming raw files, agents query compact semantic metadata and run d
 One-line setup with the Claude Code CLI:
 
 ```bash
-claude mcp add repo-intelligence -- npx -y --package=@metaframelabs/repo-intelligence repo-intelligence-mcp
+claude mcp add repo-intelligence -- npx -y --package=@metaframelabs/repo-intelligence repo-intel-mcp
 ```
 
-(`--package=<name>` is needed because this package exposes two bin commands — `repo-intelligence` and `repo-intelligence-mcp` — so npx needs to be told which package to fetch before it runs the second one.)
+(`--package=<name>` is needed because this package exposes two bin commands — `repo-intel` and `repo-intel-mcp` — so npx needs to be told which package to fetch before it runs the second one.)
 
 Or add it to your project's `.mcp.json` directly:
 
@@ -27,7 +27,7 @@ Or add it to your project's `.mcp.json` directly:
   "mcpServers": {
     "repo-intelligence": {
       "command": "npx",
-      "args": ["-y", "--package=@metaframelabs/repo-intelligence", "repo-intelligence-mcp"]
+      "args": ["-y", "--package=@metaframelabs/repo-intelligence", "repo-intel-mcp"]
     }
   }
 }
@@ -38,23 +38,23 @@ No `env` block is needed — the server infers the target repo from the director
 ### As a CLI
 
 ```bash
-npx -y @metaframelabs/repo-intelligence <tool> <command> [arg]
+npx -y --package=@metaframelabs/repo-intelligence repo-intel <tool> <command> [arg]
 ```
 
 Or install it into the project so teammates get the same version:
 
 ```bash
 npm install --save-dev @metaframelabs/repo-intelligence
-npx repo-intelligence list
+npx repo-intel list
 ```
 
 ```bash
-repo-intelligence kg query storage
-repo-intelligence route screen /note/[id]
-repo-intelligence blast check app/foo.tsx
-repo-intelligence i18n query "Reading Mode"
-repo-intelligence list        # show every tool + its commands
-repo-intelligence mcp         # start the MCP server over stdio
+repo-intel kg query storage
+repo-intel route screen /note/[id]
+repo-intel blast check app/foo.tsx
+repo-intel i18n query "Reading Mode"
+repo-intel list        # show every tool + its commands
+repo-intel mcp         # start the MCP server over stdio
 ```
 
 ---
@@ -65,9 +65,9 @@ repo-intelligence mcp         # start the MCP server over stdio
                           source files (*.ts / *.tsx)
                                       │
                                       ▼
-                        analysis.tsx (Bun Watcher, optional)
+                       lib/watcher.js (headless indexer, optional)
                                       ├─ TypeScript AST parser
-                                      └─ Local Ollama sidecar (JSON / Markdown)
+                                      └─ LLM provider (one-line file purpose)
                                       │
                                       ▼
                          knowledge_graph.json + sidecars
@@ -90,7 +90,7 @@ All path/convention discovery (source dirs, Expo Router vs. React Navigation, i1
 
 ## Tool Arsenal (CLI Reference)
 
-Every tool is reachable two ways: `repo-intelligence <alias> <command> [arg]` (CLI) or as an MCP tool of the same full name, taking `{ command, arg }`.
+Every tool is reachable two ways: `repo-intel <alias> <command> [arg]` (CLI) or as an MCP tool of the same full name, taking `{ command, arg }`.
 
 ### 1. `kg` (`kg_query`, script: `depencies.js`) — Knowledge Graph & AST Query Engine
 - `query <term>` — Search file paths, purposes, and entity names by substring.
@@ -105,11 +105,11 @@ Every tool is reachable two ways: `repo-intelligence <alias> <command> [arg]` (C
 - `similar <path>` — Structurally or semantically similar modules.
 - `i18n <term>` — Delegates to the i18n indexer's reverse search.
 
-Requires `ai-reports/knowledge_graph.json`, produced by the optional `analysis.tsx` watcher (see below).
+Requires `ai-reports/knowledge_graph.json`, produced by `repo-intel watch` (see below).
 
 ### 2. `blast` (`blast_radius`) — 6-Gate Pre-Commit Safety Chain
 ```bash
-repo-intelligence blast check <file_path>
+repo-intel blast check <file_path>
 ```
 1. **TypeScript Compilation:** Zero errors enforced via `tsc --noEmit`.
 2. **Blast Radius Analysis:** Impacted direct & indirect dependents from `knowledge_graph.json`.
@@ -156,41 +156,93 @@ Auto-detects `translations/*.json`, `src/i18n/locales/*.json`, `locales/<lang>/t
 ## Typical Agentic Workflow
 
 ```
-1. Task Arrival        → repo-intelligence kg query <keyword>
-2. Identity Inspection  → repo-intelligence kg file <path>
-3. Side-Effect Check    → repo-intelligence kg dependents <path>
-4. Route Context        → repo-intelligence route screen <route>
-5. Schema Context       → repo-intelligence supabase table <TableName>
-6. Localization         → repo-intelligence i18n query <text>
+1. Task Arrival        → repo-intel kg query <keyword>
+2. Identity Inspection  → repo-intel kg file <path>
+3. Side-Effect Check    → repo-intel kg dependents <path>
+4. Route Context        → repo-intel route screen <route>
+5. Schema Context       → repo-intel supabase table <TableName>
+6. Localization         → repo-intel i18n query <text>
 7. Implementation       → Native AI edits (never blind string replacement)
-8. Closed-Loop Gate     → repo-intelligence blast check <path>  (all 6 gates must pass)
+8. Closed-Loop Gate     → repo-intel blast check <path>  (all 6 gates must pass)
 ```
 
 ---
 
-## Optional: Live Knowledge-Graph Watcher
+## Optional: Knowledge-Graph Indexer
 
-`kg`/`blast`'s `impact` rely on `ai-reports/knowledge_graph.json`. Build/refresh it with the optional watcher, which requires [Bun](https://bun.sh) and a local [Ollama](https://ollama.com) server (default model: `gemma4:26b`, override with `OLLAMA_HOST`/`OLLAMA_EMBED_MODEL` env vars):
+`kg`/`blast`'s `impact` rely on `ai-reports/knowledge_graph.json`. Build and refresh it with the headless indexer, which runs on Node.js and needs an [LLM provider](#provider--model-selection) (default: a local [Ollama](https://ollama.com) server):
 
 ```bash
-repo-intelligence watch
-# or directly:
-bun run node_modules/@metaframelabs/repo-intelligence/analysis.tsx
+repo-intel watch --once     # index new and changed files, then exit (CI, hooks, agents)
+repo-intel watch            # keep indexing as files change
+repo-intel watch --provider lmstudio --model <model-id>
 ```
 
-- **Dashboard:** `http://localhost:5959` — live SSE event stream + force-directed dependency graph.
-- Runs continuously, incrementally re-analyzing only changed files (content-hash based).
-- Everything else in this package works without it — the watcher only feeds `kg`/`blast`'s graph-dependent commands.
+- Incremental: only new or changed files are re-analyzed (content-hash based).
+- Progress is logged to stderr. No server is started and no port is opened.
+- Everything else in this package works without it — the indexer only feeds the graph-dependent commands.
 
 ---
 
-## Programmatic API
+## Provider & Model Selection
 
-```js
-const { detect, TOOLS, runScript, resolveTargetRepo } = require('@metaframelabs/repo-intelligence');
+The indexer (file summaries) and `kg similar` (embeddings) are the only features that call a model. Both default to local Ollama.
 
-detect.detectProjectKind(process.cwd());   // { hasExpoRouter, hasExpo, hasReactNative, ... }
-detect.discoverSourceDirs(process.cwd());  // auto-detected source roots
-detect.discoverAppRoots(process.cwd());    // Expo Router app/ roots (incl. monorepo sub-apps)
-detect.discoverLocaleSources(process.cwd()); // i18n source files across all conventions
+| Provider id | Service | API key variable | Default model | Embeddings |
+| --- | --- | --- | --- | --- |
+| `ollama` | Local Ollama | none | `gemma4:26b` | Yes |
+| `lmstudio` | Local LM Studio server | none | none, choose one | Yes (choose a model) |
+| `anthropic` | Anthropic | `ANTHROPIC_API_KEY` | `claude-haiku-5-5` | No |
+| `openai` | OpenAI | `OPENAI_API_KEY` | none, choose one | Yes |
+| `google` | Google Gemini | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | none, choose one | Yes |
+| `openrouter` | OpenRouter | `OPENROUTER_API_KEY` | none, choose one | No |
+| `openai-compatible` | vLLM, LiteLLM, llama.cpp, etc. | `REPO_INTELLIGENCE_API_KEY` (optional) | none, choose one | Yes |
+
+### Commands
+
+```bash
+repo-intel providers                     # list supported providers
+repo-intel models --provider openai      # list the models a provider reports
+repo-intel config                        # interactive provider and model picker
+repo-intel config show                   # print the active selection and its status
+repo-intel config set provider anthropic
+repo-intel config set model claude-haiku-5-5
+repo-intel config reset
 ```
+
+### Local providers
+
+```bash
+# Ollama (default, http://localhost:11434)
+repo-intel watch --once --model gemma4:12b
+
+# LM Studio (start its local server first, http://localhost:1234/v1)
+repo-intel models --provider lmstudio
+repo-intel config set provider lmstudio
+repo-intel config set model <model-id>
+```
+
+### Precedence
+
+1. CLI flags: `--provider`, `--model`, `--base-url`, `--embed-provider`, `--embed-model`
+2. Environment variables: `REPO_INTELLIGENCE_PROVIDER`, `REPO_INTELLIGENCE_MODEL`, `REPO_INTELLIGENCE_BASE_URL`, `REPO_INTELLIGENCE_API_KEY`, `REPO_INTELLIGENCE_EMBED_PROVIDER`, `REPO_INTELLIGENCE_EMBED_MODEL`, `REPO_INTELLIGENCE_EMBED_BASE_URL`
+3. Project config file: `repo-intelligence.config.json`
+4. Built-in defaults
+
+`OLLAMA_HOST` and `OLLAMA_EMBED_MODEL` are also honored.
+
+```json
+{
+  "provider": "anthropic",
+  "model": "claude-haiku-5-5",
+  "embedProvider": "ollama",
+  "embedModel": "nomic-embed-text"
+}
+```
+
+### Security and privacy
+
+- API keys are read from the environment only. Base URLs come from flags or the environment. Neither is read from the config file.
+- With a cloud provider, file paths, entity names, and import lists are sent to that service. Raw source code is not sent. Cloud calls may incur costs; the indexer makes one request per new or changed file.
+- Switching the model affects files analyzed from then on. To regenerate every summary, delete `ai-reports/.state.json` and run the indexer again.
+
